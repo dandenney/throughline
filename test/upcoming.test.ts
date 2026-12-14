@@ -192,3 +192,58 @@ test("an unconfigured Side-by-Side connection reports unavailable", async () => 
     await service.close();
   }
 });
+
+test("the owner dashboard shows Side-by-Side plans, an empty feed, and an unavailable source", async (t) => {
+  const owner = "upcoming-owner-token-00000000000000";
+  let state: "events" | "empty" | "unavailable" = "events";
+  let requests = 0;
+  const service = await startThroughline({
+    ...options, owner,
+    sideBySide: {
+      upcomingUrl,
+      async readUpcoming(today) {
+        requests += 1;
+        assert.equal(today, "2026-12-13");
+        if (state === "unavailable") throw new Error("private fixture connection details");
+        return state === "empty" ? [] : fixtures;
+      },
+    },
+  });
+  t.after(() => service.close());
+
+  const dashboard = new URL("/dashboard", service.url);
+  assert.equal((await fetch(dashboard, { redirect: "manual" })).status, 303);
+  assert.equal(requests, 0);
+  const signIn = await fetch(new URL("/dashboard/sign-in", service.url), {
+    method: "POST", headers: { origin: service.url.origin },
+    body: new URLSearchParams({ token: owner }), redirect: "manual",
+  });
+  const cookie = signIn.headers.get("set-cookie")?.split(";")[0];
+  assert.ok(cookie);
+  const view = async () => {
+    const response = await fetch(dashboard, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+
+  const plans = await view();
+  assert.match(plans, /href="https:\/\/events\.example\.com\/winter-art-fair">Winter art fair<\/a>/);
+  assert.match(plans, /datetime="2026-12-12">2026-12-12<\/time> to <time datetime="2026-12-13">2026-12-13<\/time>/);
+  assert.match(plans, /Tickets/);
+  assert.match(plans, /href="https:\/\/side-by-side\.example\.com\/upcoming">Possible golf round<\/a>[\s\S]*datetime="2026-12-20">2026-12-20<\/time>[\s\S]*Maybe/);
+  assert.match(plans, /Definitely/);
+  assert.match(plans, /href="https:\/\/side-by-side\.example\.com\/upcoming">Open Side-by-Side Upcoming/);
+  assert.doesNotMatch(plans, /Past event|javascript:alert/);
+
+  state = "empty";
+  const empty = await view();
+  assert.match(empty, /No upcoming Side-by-Side plans/);
+  assert.doesNotMatch(empty, /Side-by-Side is unavailable/);
+
+  state = "unavailable";
+  const unavailable = await view();
+  assert.match(unavailable, /Side-by-Side is unavailable/);
+  assert.match(unavailable, /Recent Activity/);
+  assert.doesNotMatch(unavailable, /No upcoming Side-by-Side plans|private fixture/);
+  assert.equal(requests, 3);
+});

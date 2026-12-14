@@ -11,6 +11,7 @@ import { EXERCISE_WRITE_ERRORS } from "./exercise-endpoints.ts";
 import { readRequestBody, rejectMethod, send } from "./protocol.ts";
 import { itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
 import type { createRecapStore } from "./recap.ts";
+import type { upcomingEvents } from "./side-by-side.ts";
 
 const projectPath = "/dashboard/projects";
 const dashboardSource = "Throughline dashboard";
@@ -32,6 +33,7 @@ export const dashboardPaths = [dashboardPath, signInPath, signOutPath, projectPa
 type ActivityStore = ReturnType<typeof createActivityStore>;
 type Activity = ReturnType<ActivityStore["list"]>["activity"][number];
 
+type UpcomingPlans = Awaited<ReturnType<typeof upcomingEvents>>;
 type CatchUp = ReturnType<typeof createCatchUpStore>;
 type CatchUpReport = ReturnType<CatchUp>["report"];
 type Exercises = ReturnType<typeof createExerciseStore>;
@@ -321,12 +323,35 @@ function catchUpPage(response: ServerResponse, report: CatchUpReport) {
 </main>`);
 }
 
+function upcomingSection(plans: UpcomingPlans) {
+  let content: string;
+  if (plans.status === "unavailable") {
+    content = '<p class="empty">Side-by-Side is unavailable.</p>';
+  } else if (!plans.events.length) {
+    content = '<p class="empty">No upcoming Side-by-Side plans.</p>';
+  } else {
+    const date = (day: string) => `<time datetime="${escape(day)}">${escape(day)}</time>`;
+    const statusLabels = { tickets: "Tickets", definitely: "Definitely", maybe: "Maybe" };
+    content = `<p class="panel-heading"><a href="${escape(plans.events[0].source.url)}">Open Side-by-Side Upcoming</a></p>
+      <ul class="feed">${plans.events.map((event) => `<li class="run plan">
+        <h3><a href="${escape(event.eventUrl ?? event.source.url)}">${escape(event.title)}</a></h3>
+        <p>${date(event.startDate)}${event.endDate === event.startDate ? "" : ` to ${date(event.endDate)}`}</p>
+        <p class="plan-status">${statusLabels[event.status]}</p>
+      </li>`).join("")}</ul>`;
+  }
+  return `<section class="upcoming" aria-labelledby="upcoming-title">
+    <h2 id="upcoming-title">Upcoming plans</h2>
+    <div class="panel">${content}</div>
+  </section>`;
+}
+
 function dashboardPage(
   response: ServerResponse,
   store: ActivityStore,
   routine: string,
   projects: Project[],
   exercises: Exercises,
+  plans: UpcomingPlans,
   timeZone: string,
 ) {
   const time = timeRenderer(timeZone);
@@ -378,6 +403,7 @@ function dashboardPage(
   </div>
   ${projectSection(projects, time, related)}
   ${exerciseSection(exercises, time)}
+  ${upcomingSection(plans)}
   <div class="dashboard-grid">
     <section aria-labelledby="activity-title">
       <h2 id="activity-title">Recent Activity</h2>
@@ -410,7 +436,7 @@ async function readForm(request: IncomingMessage, response: ServerResponse, limi
 }
 
 export function createDashboard({
-  origin, authenticate, activity, routine, recaps, exercises, catchUp, timeZone, now,
+  origin, authenticate, activity, routine, recaps, exercises, catchUp, readUpcomingPlans, timeZone, now,
 }: {
   origin: string | undefined;
   authenticate: (token: string) => boolean;
@@ -419,10 +445,12 @@ export function createDashboard({
   recaps: Recaps;
   exercises: Exercises;
   catchUp: CatchUp;
+  readUpcomingPlans: () => Promise<UpcomingPlans>;
   timeZone: string;
   now: () => Date;
 }) {
   const sessions = new Map<string, number>();
+  const hasActiveSession = (id: string) => (sessions.get(id) ?? -Infinity) > now().getTime();
   const cookie = (id: string, maxAge: number) =>
     `${cookieName}=${id}; Path=/dashboard; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${origin ? "; Secure" : ""}`;
 
@@ -442,7 +470,9 @@ export function createDashboard({
       if (path === signInPath) return signInPage(response);
       if (path !== dashboardPath) return rejectMethod(response, "POST");
       if (!sessions.has(id)) return redirect(response, signInPath);
-      return dashboardPage(response, activity, routine, recaps.projects(), exercises, timeZone);
+      const plans = await readUpcomingPlans();
+      if (!hasActiveSession(id)) return redirect(response, signInPath);
+      return dashboardPage(response, activity, routine, recaps.projects(), exercises, plans, timeZone);
     }
 
     if (request.method !== "POST") return rejectMethod(response, path === signInPath || path === dashboardPath ? "GET, POST" : "POST");
@@ -457,7 +487,7 @@ export function createDashboard({
     if (ownerAction && !sessions.has(id)) return redirect(response, signInPath);
     const form = await readForm(request, response, path === projectPath ? 192 * 1024 : 16 * 1024);
     if (!form) return;
-    if (ownerAction && (sessions.get(id) ?? 0) <= now().getTime()) return redirect(response, signInPath);
+    if (ownerAction && !hasActiveSession(id)) return redirect(response, signInPath);
     if (path === dashboardPath) {
       const action = form.get("action");
       if (action === "correct-exercise" || action === null) return correctExercise(response, form, exercises);

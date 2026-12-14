@@ -110,6 +110,10 @@ export async function startThroughline(options: Options) {
     return credentials.find((known) => timingSafeEqual(digest, known.digest))?.role;
   }
 
+  function readUpcomingPlans(today = calendar.date(now().getTime())) {
+    return upcomingEvents(options.sideBySide, today);
+  }
+
   const dashboard = options.owner && createDashboard({
     origin,
     authenticate: (token) => roleForToken(token) === "owner",
@@ -118,6 +122,7 @@ export async function startThroughline(options: Options) {
     recaps,
     exercises,
     catchUp,
+    readUpcomingPlans,
     timeZone: calendar.timeZone,
     now,
   });
@@ -125,7 +130,7 @@ export async function startThroughline(options: Options) {
 
   async function upcomingView() {
     const today = calendar.date(now().getTime());
-    const sideBySide = await upcomingEvents(options.sideBySide, today);
+    const sideBySide = await readUpcomingPlans(today);
     const recentActivity = activity.list(routine).activity.map((record) => ({
       ...record, localDate: calendar.date(record.recordedAt),
     }));

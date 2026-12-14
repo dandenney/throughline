@@ -89,3 +89,7 @@ button { min-height: 2.75rem; border: 1px solid var(--accent); border-radius: .4
 .catch-up-window { color: var(--muted); }
 .catch-up section { margin-top: 1.5rem; }
 .catch-up .run { overflow-wrap: anywhere; }
+.upcoming { margin-bottom: 1.5rem; }
+.plan h3 { overflow-wrap: anywhere; }
+.plan p { margin: .2rem 0 0; }
+.plan-status { color: var(--muted); font-size: .875rem; }
