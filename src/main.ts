@@ -14,6 +14,7 @@ const proposalWriter = proposalToken !== undefined && proposalItem !== undefined
   ? { token: proposalToken, itemId: proposalItem }
   : undefined;
 const routine = process.env.THROUGHLINE_ROUTINE?.trim();
+const timeZone = process.env.THROUGHLINE_TIME_ZONE;
 const port = Number(process.env.THROUGHLINE_PORT ?? 8787);
 if (!routine) throw new Error("Set THROUGHLINE_ROUTINE to the writer's assigned routine.");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -23,7 +24,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 process.umask(0o077);
 const dbPath = resolve(process.env.THROUGHLINE_DB_PATH ?? ".throughline/activity.sqlite");
 await mkdir(dirname(dbPath), { recursive: true });
-const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, routine, port });
+const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, routine, timeZone, port });
 console.log(`Throughline listening at ${service.url.origin}`);
 
 async function stop() {

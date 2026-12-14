@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { withWriteTransaction } from "./database.ts";
 
 const HISTORY_PAGE_SIZE = 20;
 const itemTitle = z.string().trim().min(1).max(200);
@@ -50,7 +51,7 @@ function decodeRecap(row: RecapRow) {
   return { ...row, unresolved: JSON.parse(row.unresolved) as string[] };
 }
 
-export function createRecapStore(database: DatabaseSync) {
+export function createRecapStore(database: DatabaseSync, now: () => Date) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS overview_item (
       itemId TEXT NOT NULL PRIMARY KEY,
@@ -112,6 +113,8 @@ export function createRecapStore(database: DatabaseSync) {
 
   const findCorrection = database.prepare("SELECT supersedesCaptureId FROM recap_correction WHERE itemId = ? AND captureId = ?");
   const insertCorrection = database.prepare("INSERT INTO recap_correction (itemId, captureId, supersedesCaptureId) VALUES (?, ?, ?)");
+  const changedRecaps = database.prepare("SELECT * FROM recap WHERE recordedAt >= ? AND recordedAt < ?");
+  const changedOverview = database.prepare("SELECT * FROM overview_item WHERE recordedAt >= ? AND recordedAt < ?");
   const history = database.prepare(`
     SELECT r.captureId, r.source, r.recordedAt, c.supersedesCaptureId
     FROM recap r
@@ -132,22 +135,10 @@ export function createRecapStore(database: DatabaseSync) {
     return row ? readRecap(row) : null;
   }
 
-  function withWriteTransaction<T>(write: () => T) {
-    database.exec("BEGIN IMMEDIATE");
-    try {
-      const result = write();
-      database.exec("COMMIT");
-      return result;
-    } catch (error) {
-      database.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
   function persistRecap(entry: RecapEntry) {
     const { itemId, captureId, currentState, unresolved, nextStep, source } = entry;
     const row = insert.get(
-      itemId, captureId, currentState, JSON.stringify(unresolved), nextStep, source, new Date().toISOString(),
+      itemId, captureId, currentState, JSON.stringify(unresolved), nextStep, source, now().toISOString(),
     ) as RecapRow | undefined;
     if (row) return { status: "created" as const, recap: readRecap(row) };
 
@@ -159,7 +150,7 @@ export function createRecapStore(database: DatabaseSync) {
   return {
     setItem(item: OverviewInput) {
       const { itemId, title, kind, tracked, source } = item;
-      const row = setItem.get(itemId, title, kind, Number(tracked), source, new Date().toISOString()) as OverviewRow;
+      const row = setItem.get(itemId, title, kind, Number(tracked), source, now().toISOString()) as OverviewRow;
       return { ...row, tracked: Boolean(row.tracked) };
     },
     overview() {
@@ -172,14 +163,14 @@ export function createRecapStore(database: DatabaseSync) {
       if (itemExists.get(entry.itemId)) return persistRecap(entry);
       if (!newItem) return { status: "unknown-item" as const };
 
-      return withWriteTransaction(() => {
-        seedItem.run(entry.itemId, newItem.title, newItem.kind, entry.source, new Date().toISOString());
+      return withWriteTransaction(database, () => {
+        seedItem.run(entry.itemId, newItem.title, newItem.kind, entry.source, now().toISOString());
         return persistRecap(entry);
       });
     },
     correctRecap(input: CorrectionInput) {
       const { itemId, captureId, supersedesCaptureId, changes, source } = input;
-      return withWriteTransaction(() => {
+      return withWriteTransaction(database, () => {
         const base = find.get(itemId, supersedesCaptureId) as RecapRow | undefined;
         if (!base) return { status: "unknown-recap" as const };
         const original = decodeRecap(base);
@@ -208,6 +199,16 @@ export function createRecapStore(database: DatabaseSync) {
       });
     },
     getRecap,
+    changes(from: string, through: string) {
+      return [
+        ...(changedRecaps.all(from, through) as RecapRow[]).map((row) => ({
+          type: "recap" as const, record: readRecap(row),
+        })),
+        ...(changedOverview.all(from, through) as OverviewRow[]).map((row) => ({
+          type: "overview-item" as const, record: { ...row, tracked: Boolean(row.tracked) },
+        })),
+      ];
+    },
     history(id: string, before?: string) {
       if (before !== undefined && !find.get(id, before)) return null;
       const rows = history.all(id, before ?? null, before ?? null, HISTORY_PAGE_SIZE + 1) as {

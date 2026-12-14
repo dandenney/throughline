@@ -16,7 +16,7 @@ type CommitmentInput = z.infer<typeof commitmentInput>;
 type Proposal = ProposalInput & { recordedAt: string };
 type Commitment = CommitmentInput & { recordedAt: string };
 
-export function createProposalStore(database: DatabaseSync) {
+export function createProposalStore(database: DatabaseSync, now: () => Date) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS proposal (
       itemId TEXT NOT NULL REFERENCES overview_item (itemId),
@@ -41,6 +41,8 @@ export function createProposalStore(database: DatabaseSync) {
   const findCommitment = database.prepare("SELECT * FROM commitment WHERE itemId = ? AND proposalId = ?");
   const itemProposals = database.prepare("SELECT * FROM proposal WHERE itemId = ? ORDER BY rowid DESC");
   const itemCommitments = database.prepare("SELECT * FROM commitment WHERE itemId = ? ORDER BY rowid DESC");
+  const changedProposals = database.prepare("SELECT * FROM proposal WHERE recordedAt >= ? AND recordedAt < ?");
+  const changedCommitments = database.prepare("SELECT * FROM commitment WHERE recordedAt >= ? AND recordedAt < ?");
   const insertProposal = database.prepare(`
     INSERT INTO proposal (itemId, proposalId, text, source, recordedAt)
     VALUES (?, ?, ?, ?, ?) ON CONFLICT (itemId, proposalId) DO NOTHING RETURNING *
@@ -53,7 +55,7 @@ export function createProposalStore(database: DatabaseSync) {
   return {
     save({ itemId, proposalId, text, source }: ProposalInput) {
       if (!findItem.get(itemId)) return { status: "unknown-item" as const };
-      const row = insertProposal.get(itemId, proposalId, text, source, new Date().toISOString()) as Proposal | undefined;
+      const row = insertProposal.get(itemId, proposalId, text, source, now().toISOString()) as Proposal | undefined;
       if (row) return { status: "created" as const, proposal: row };
       const existing = findProposal.get(itemId, proposalId) as Proposal;
       if (existing.text !== text || existing.source !== source) return { status: "conflict" as const };
@@ -61,11 +63,17 @@ export function createProposalStore(database: DatabaseSync) {
     },
     adopt({ itemId, proposalId, source }: CommitmentInput) {
       if (!findProposal.get(itemId, proposalId)) return { status: "unknown-proposal" as const };
-      const row = insertCommitment.get(itemId, proposalId, source, new Date().toISOString()) as Commitment | undefined;
+      const row = insertCommitment.get(itemId, proposalId, source, now().toISOString()) as Commitment | undefined;
       if (row) return { status: "created" as const, commitment: row };
       const existing = findCommitment.get(itemId, proposalId) as Commitment;
       if (existing.source !== source) return { status: "conflict" as const };
       return { status: "replayed" as const, commitment: existing };
+    },
+    changes(from: string, through: string) {
+      return [
+        ...(changedProposals.all(from, through) as Proposal[]).map((record) => ({ type: "proposal" as const, record })),
+        ...(changedCommitments.all(from, through) as Commitment[]).map((record) => ({ type: "commitment" as const, record })),
+      ];
     },
     list(id: string) {
       return {

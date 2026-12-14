@@ -6,6 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { infer as Infer, ZodType } from "zod";
+import { calendarDay, createCalendar } from "./calendar.ts";
+import { catchUpInput, createCatchUpStore } from "./catch-up.ts";
+import { withWriteTransaction } from "./database.ts";
 import { createActivityStore, newActivity, routineName } from "./activity.ts";
 import { commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
@@ -20,6 +23,8 @@ type Options = {
   proposalWriter?: { token: string; itemId: string };
   routine: string;
   port: number;
+  timeZone?: string;
+  now?: () => Date;
 };
 
 const MAX_BODY_BYTES = 24 * 1024;
@@ -118,16 +123,21 @@ export async function startThroughline(options: Options) {
   const routine = routineName.parse(options.routine);
   const proposalItemId = options.proposalWriter && itemId.parse(options.proposalWriter.itemId);
   const credentials = tokens.map(({ role, token }) => ({ role, digest: hash(token) }));
+  const calendar = createCalendar(options.timeZone ?? "UTC");
+  const now = options.now ?? (() => new Date());
   const database = new DatabaseSync(options.dbPath);
 
-  const { activity, recaps, proposals } = (() => {
+  const { activity, recaps, proposals, catchUp } = (() => {
     try {
       database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
-      return {
-        activity: createActivityStore(database),
-        recaps: createRecapStore(database),
-        proposals: createProposalStore(database),
-      };
+      return withWriteTransaction(database, () => {
+        const stores = {
+          activity: createActivityStore(database, now, calendar),
+          recaps: createRecapStore(database, now),
+          proposals: createProposalStore(database, now),
+        };
+        return { ...stores, catchUp: createCatchUpStore(database, stores, routine, now, calendar) };
+      });
     } catch (error) {
       database.close();
       throw error;
@@ -257,7 +267,7 @@ export async function startThroughline(options: Options) {
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://localhost");
-    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/mcp"].includes(url.pathname)) {
+    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/mcp"].includes(url.pathname)) {
       send(response, 404, { error: "Unknown endpoint." });
       return;
     }
@@ -306,10 +316,16 @@ export async function startThroughline(options: Options) {
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (input) => saveProposalTool({ ...input, itemId: proposalItemId }));
       } else if (canReadMemory(role)) {
+        mcp.registerTool("catch_up", {
+          description: "Use only when the user explicitly asks for a Throughline catch-up or what changed since they last checked. Report the date window and changes. This advances the user's shared window across chats. Reuse requestId only when retrying the same request.",
+          inputSchema: catchUpInput,
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, (input) => toolResult(catchUp(input.requestId).report));
         mcp.registerTool("list_activity", {
-          description: "Read recent Activities for the connected routine, with sources and recording times.",
+          description: "Read recent Activities for the connected routine, or individual runs on a local calendar date in YYYY-MM-DD. Includes sources and recording times. Does not advance Catch-up.",
+          inputSchema: { date: calendarDay.optional() },
           annotations: { readOnlyHint: true, openWorldHint: false },
-        }, () => toolResult(activity.list(routine)));
+        }, (input) => toolResult(activity.list(routine, input.date)));
         mcp.registerTool("get_overview", {
           description: "Answer what’s in the air: get the tracked projects, routines, and possibilities, with their latest Recaps when available.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -382,6 +398,15 @@ export async function startThroughline(options: Options) {
       return;
     }
 
+    if (url.pathname === "/api/catch-ups") {
+      if (request.method !== "POST") return rejectMethod(response, "POST");
+      if (!canReadMemory(role)) return send(response, 403, { error: "A reader or owner credential is required." });
+      const input = await readBody(request, response, catchUpInput, "Provide a requestId.");
+      if (!input) return;
+      const result = catchUp(input.requestId);
+      return send(response, result.status === "created" ? 201 : 200, result.report);
+    }
+
     if (url.pathname === "/api/recaps/history") {
       handleRecapHistory(request, response, url, role);
       return;
@@ -404,8 +429,9 @@ export async function startThroughline(options: Options) {
     }
 
     if (request.method === "GET" && canReadMemory(role)) {
-      send(response, 200, activity.list(routine));
-      return;
+      const parsed = calendarDay.optional().safeParse(url.searchParams.get("date") ?? undefined);
+      if (!parsed.success) return send(response, 400, { error: "Use YYYY-MM-DD for the Activity date." });
+      return send(response, 200, activity.list(routine, parsed.data));
     }
 
     if (request.method === "POST" && isActivityWriter) {

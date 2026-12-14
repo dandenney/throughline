@@ -16,6 +16,7 @@ Run `npm ci` with Node.js 24 or later. Set these environment variables before st
 | `THROUGHLINE_ROUTINE` | Name of the routine the writer can record |
 | `THROUGHLINE_PORT` | Loopback port, default `8787` |
 | `THROUGHLINE_DB_PATH` | SQLite file, default `.throughline/activity.sqlite` |
+| `THROUGHLINE_TIME_ZONE` | Calendar dates for Catch-up and individual runs, default `UTC`. Use `America/Chicago` for Central time. |
 
 Generate each token independently with `openssl rand -hex 32`. The process listens on loopback. If the two agents run on different machines, use a private HTTPS endpoint or authenticated tunnel that forwards to that loopback port. Keep the database on persistent storage.
 
@@ -43,7 +44,7 @@ A script-based job can send the following JSON to `POST /api/activity` instead. 
 }
 ```
 
-Use the configured routine name and a stable run ID from the scheduler for each execution. Outcomes are `success` or `failure`. The source can be a URL to the run or a readable run reference. An accepted record includes its UTC recording time. Retrying the same payload for a run returns the original record. A different payload with the same run ID returns HTTP 409.
+Use the configured routine name and a stable run ID from the scheduler for each execution. Outcomes are `success` or `failure`. Set `materialChange` to `true` for a meaningful change that should appear on its own in Catch-up. The source can be a URL to the run or a readable run reference. An accepted record includes its UTC recording time. Retrying the same payload for a run returns the original record. A different payload with the same run ID returns HTTP 409.
 
 ## Read from a fresh Codex chat
 
@@ -69,6 +70,12 @@ In a fresh reader chat, ask “What’s in the air?” or “Where should I pick
 Give a Proposal writer its own bearer token and assign it one existing item ID. Its `save_proposal` tool records an idea and its source for that item. In the owner chat, ask to see an item's Proposals and explicitly adopt the selected idea to save a Commitment. The `get_proposals` read tool shows both records, with separate sources and recording times.
 
 To correct a Recap, tell the owner chat what changed and where the correction came from. The chat reads the current Recap and passes its capture ID to `correct_recap`. Throughline returns the corrected Recap as current and includes the earlier capture ID under `supersedesCaptureId`. Ask a later chat what it used and what the previous version said. It can find earlier versions with `get_recap_history` and inspect one with `get_recap`.
+
+## Catch up from a different chat
+
+Ask “What changed since I last checked Throughline?” from an authorized reader or owner chat. The first Catch-up covers a rolling seven days. Later requests start at the previous Catch-up's cutoff, even when you switch chats or credentials. The report states its dates and time zone, groups routine successes, and shows failures and material changes individually. It also includes recent changes to tracked items, Recaps, Proposals, and Commitments.
+
+Ask “Did it run on December 12?” to see individual runs and their sources. A date lookup leaves the shared Catch-up window alone. The corresponding API operations are `POST /api/catch-ups` with a stable `requestId` for each explicit request and `GET /api/activity?date=YYYY-MM-DD`.
 
 ## Read from outside the home network
 
