@@ -98,7 +98,7 @@ test("a new MCP reader can retrieve the sourced Activity saved through the API",
       requestInit: { headers: { authorization: `Bearer ${reader}` } },
     }));
     const { tools } = await client.listTools();
-    assert.deepEqual(tools.map((definition) => definition.name), ["list_activity"]);
+    assert.deepEqual(tools.map((definition) => definition.name).sort(), ["get_overview", "get_recap", "list_activity"]);
     assert.equal((await client.callTool({ name: "record_activity", arguments: activity })).isError, true);
     const result = await client.callTool({ name: "list_activity" });
     assert.deepEqual(result.structuredContent, { activity: [saved] });

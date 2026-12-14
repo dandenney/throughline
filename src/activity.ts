@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
@@ -15,10 +15,8 @@ export const newActivity = z.strictObject({
 type NewActivity = z.infer<typeof newActivity>;
 type Activity = NewActivity & { recordedAt: string };
 
-export function openActivityStore(path: string) {
-  const database = new DatabaseSync(path);
+export function createActivityStore(database: DatabaseSync) {
   database.exec(`
-    PRAGMA busy_timeout = 5000;
     CREATE TABLE IF NOT EXISTS activity (
       routine TEXT NOT NULL,
       runId TEXT NOT NULL,
@@ -57,9 +55,6 @@ export function openActivityStore(path: string) {
     },
     list(routine: string) {
       return { activity: recent.all(routine) as Activity[] };
-    },
-    close() {
-      database.close();
     },
   };
 }

@@ -10,6 +10,7 @@ Run `npm ci` with Node.js 24 or later. Set these environment variables before st
 | --- | --- |
 | `THROUGHLINE_WRITER_TOKEN` | Token for the Hermes job |
 | `THROUGHLINE_READER_TOKEN` | Separate token for the personal Codex reader |
+| `THROUGHLINE_OWNER_TOKEN` | Optional separate token for saving Recaps and managing the overview |
 | `THROUGHLINE_ROUTINE` | Name of the routine the writer can record |
 | `THROUGHLINE_PORT` | Loopback port, default `8787` |
 | `THROUGHLINE_DB_PATH` | SQLite file, default `.throughline/activity.sqlite` |
@@ -52,6 +53,14 @@ codex mcp add throughline --url http://127.0.0.1:8787/mcp \
 ```
 
 Open a fresh chat and ask, “What was the most recent outcome in Throughline? Include its source and recording time.” The `list_activity` tool returns up to 20 Activities for the configured routine, newest first. The same reader credential can use `GET /api/activity`.
+
+## Seed and retrieve a Recap
+
+Configure the owner token to enable Recap writes. In a trusted owner chat, connect the same MCP URL using `THROUGHLINE_OWNER_TOKEN` as the bearer-token environment variable. Use the reader token for chats that only need to retrieve memory.
+
+Ask the owner chat to add a project, routine, or possibility to the overview. Then give it the current state, unresolved work, where to resume, and a shareable source. The source can be a link you choose to share or a readable reference such as “owner's manual recap.” Throughline saves the reference without fetching it. The chat can use `set_overview_item` and `save_recap` to make those writes.
+
+In a fresh reader chat, ask “What’s in the air?” or “Where should I pick up on this project?” The `get_overview` and `get_recap` tools include sources and recording times. Ask the owner chat to put an item away to remove it from the overview while keeping its saved Recaps.
 
 ## Read from outside the home network
 
