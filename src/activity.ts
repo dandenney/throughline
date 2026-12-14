@@ -18,6 +18,10 @@ export const newActivity = z.strictObject({
 type NewActivity = z.infer<typeof newActivity>;
 type ActivityRow = Omit<NewActivity, "materialChange"> & { materialChange: number; recordedAt: string };
 
+export function isRoutineSuccess(run: { outcome: string; materialChange?: boolean }) {
+  return run.outcome === "success" && !run.materialChange;
+}
+
 function readActivity({ materialChange, ...row }: ActivityRow) {
   return { ...row, ...(materialChange ? { materialChange: true as const } : {}) };
 }

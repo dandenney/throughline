@@ -8,6 +8,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { infer as Infer } from "zod";
 import { calendarDay, createCalendar } from "./calendar.ts";
 import { catchUpInput, createCatchUpStore } from "./catch-up.ts";
+import { createDashboard, dashboardOrigin, dashboardPaths } from "./dashboard.ts";
 import { withWriteTransaction } from "./database.ts";
 import { createExerciseStore } from "./exercise.ts";
 import { createExerciseEndpoints, exercisePaths } from "./exercise-endpoints.ts";
@@ -32,6 +33,7 @@ type Options = {
   timeZone?: string;
   now?: () => Date;
   sideBySide?: SideBySideSource;
+  dashboardOrigin?: string;
 };
 
 const MAX_RECAP_BODY_BYTES = 96 * 1024;
@@ -83,6 +85,7 @@ export async function startThroughline(options: Options) {
   const credentials = tokens.map(({ role, token }) => ({ role, digest: hash(token) }));
   const calendar = createCalendar(options.timeZone ?? "UTC");
   const now = options.now ?? (() => new Date());
+  const origin = dashboardOrigin(options.dashboardOrigin);
   const database = new DatabaseSync(options.dbPath);
 
   const { activity, recaps, proposals, exercises, catchUp } = (() => {
@@ -102,6 +105,18 @@ export async function startThroughline(options: Options) {
     }
   })();
 
+  function roleForToken(token: string) {
+    const digest = hash(token);
+    return credentials.find((known) => timingSafeEqual(digest, known.digest))?.role;
+  }
+
+  const dashboard = options.owner && createDashboard({
+    origin,
+    authenticate: (token) => roleForToken(token) === "owner",
+    activity: () => activity.list(routine).activity,
+    timeZone: calendar.timeZone,
+    now,
+  });
   const exerciseEndpoints = createExerciseEndpoints(exercises);
 
   async function upcomingView() {
@@ -236,14 +251,16 @@ export async function startThroughline(options: Options) {
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://localhost");
+    if (dashboard && dashboardPaths.includes(url.pathname)) {
+      return dashboard(request, response, url.pathname);
+    }
     if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/api/upcoming", "/mcp", ...exercisePaths].includes(url.pathname)) {
       send(response, 404, { error: "Unknown endpoint." });
       return;
     }
 
     const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-    const digest = hash(token ?? "");
-    const role = credentials.find((known) => timingSafeEqual(digest, known.digest))?.role;
+    const role = roleForToken(token ?? "");
     if (!token || !role) {
       response.setHeader("www-authenticate", "Bearer");
       send(response, 401, { error: "Valid credentials required." });

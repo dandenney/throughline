@@ -1,0 +1,51 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #1d2824;
+  background: #f5f6f1;
+  --surface: #fff;
+  --muted: #50625a;
+  --border: #dbe2d9;
+  --accent: #275443;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input { font: inherit; }
+button, summary { cursor: pointer; }
+a { color: var(--accent); }
+:focus-visible { outline: 3px solid #358062; outline-offset: 4px; }
+.topbar { background: var(--surface); border-bottom: 1px solid var(--border); }
+.bar-content, .dashboard { width: min(100% - 2rem, 69rem); margin: auto; }
+.bar-content { display: flex; justify-content: space-between; align-items: center; min-height: 4rem; }
+.brand { font-size: 1.125rem; font-weight: 750; }
+.dashboard { padding-block: clamp(2rem, 5vw, 4.5rem); }
+h1 { font-size: clamp(2.5rem, 6vw, 4rem); letter-spacing: -.06em; line-height: 1.06; margin: 0 0 2rem; }
+h2 { margin: 0 0 .8rem; font-size: 1.125rem; }
+h3, p, dl, dd { margin: 0; }
+.dashboard-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1.5rem; }
+.panel, .sign-in { background: var(--surface); border: 1px solid var(--border); border-radius: .85rem; }
+.panel-heading, .empty, .run, .harnesses > div { padding: 1rem 1.25rem; }
+.run, .harnesses > div + div { border-top: 1px solid var(--border); }
+.run-heading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .25rem 1rem; }
+.outcome { font-weight: 700; color: var(--accent); }
+.outcome.failure, .error { color: #a3332a; }
+.run p { margin-block: .4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+time, .run dl, .routine, .harnesses dd, .empty { color: var(--muted); font-size: .875rem; }
+.run dt, .harnesses dt { font-weight: 650; }
+.run dd { overflow-wrap: anywhere; }
+.feed, details ul { list-style: none; margin: 0; padding: 0; }
+summary { font-weight: 650; padding-block: .25rem; }
+summary .routine { display: inline-block; margin-left: .35rem; overflow-wrap: anywhere; }
+details ul { margin-top: .75rem; }
+details .run { padding-inline: 0; }
+.harnesses > div { display: grid; gap: .15rem; }
+button { min-height: 2.75rem; border: 1px solid var(--accent); border-radius: .4rem; padding-inline: 1rem; background: var(--accent); color: white; }
+.quiet-button { background: var(--surface); color: var(--accent); border-color: var(--border); }
+.sign-in { width: min(100% - 2rem, 26rem); padding: clamp(1.25rem, 5vw, 2rem); margin: min(14vh, 7rem) auto 2rem; }
+.sign-in h1 { font-size: 2.5rem; margin: .5rem 0 1.5rem; }
+.sign-in form { display: grid; gap: .7rem; }
+.sign-in input { min-width: 0; min-height: 2.75rem; border: 1px solid var(--muted); border-radius: .4rem; padding-inline: .65rem; }
+.error { margin-bottom: 1rem; }
+@media (max-width: 42rem) {
+  .dashboard-grid { grid-template-columns: 1fr; }
+}

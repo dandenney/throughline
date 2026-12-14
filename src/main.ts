@@ -46,7 +46,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 process.umask(0o077);
 const dbPath = resolve(process.env.THROUGHLINE_DB_PATH ?? ".throughline/activity.sqlite");
 await mkdir(dirname(dbPath), { recursive: true });
-const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, routine, timeZone, sideBySide, port });
+const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, routine, timeZone, sideBySide, port, dashboardOrigin: process.env.THROUGHLINE_DASHBOARD_ORIGIN });
 console.log(`Throughline listening at ${service.url.origin}`);
 
 async function stop() {

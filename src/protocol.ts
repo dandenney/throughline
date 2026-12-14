@@ -11,18 +11,24 @@ export function send(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body));
 }
 
-async function readInput<T>(request: IncomingMessage, schema: ZodType<T>, invalidMessage: string, maxBytes: number) {
+export async function readRequestBody(request: IncomingMessage, maxBytes: number) {
   const chunks: Buffer[] = [];
   let size = 0;
   // Keep the connection open long enough to send a 413 before closing it.
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > maxBytes) return { status: 413, error: "Request body is too large." } as const;
+    if (size > maxBytes) return undefined;
     chunks.push(chunk);
   }
 
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readInput<T>(request: IncomingMessage, schema: ZodType<T>, invalidMessage: string, maxBytes: number) {
+  const body = await readRequestBody(request, maxBytes);
+  if (body === undefined) return { status: 413, error: "Request body is too large." } as const;
   try {
-    const result = schema.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+    const result = schema.safeParse(JSON.parse(body));
     if (result.success) return { status: 200, data: result.data } as const;
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;

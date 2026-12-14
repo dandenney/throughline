@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { request } from "node:http";
+import { test } from "node:test";
+import { startThroughline } from "../src/server.ts";
+
+const writer = "test-dashboard-writer-credential-0000";
+const reader = "test-dashboard-reader-credential-0000";
+const owner = "test-dashboard-owner-credential-00000";
+
+test("only the owner can sign in and inspect Hermes Activity from a browser", async (t) => {
+  let now = new Date("2026-12-14T08:00:00Z");
+  const service = await startThroughline({
+    dbPath: ":memory:", port: 0, writer, reader, owner,
+    routine: "hermes-daily-backup", now: () => now,
+  });
+  t.after(() => service.close());
+  const browser = (path: string, init?: RequestInit) => fetch(new URL(path, service.url), {
+    ...init, redirect: "manual",
+  });
+  const signIn = (token: string, origin = service.url.origin) => browser("/dashboard/sign-in", {
+    method: "POST", headers: { origin }, body: new URLSearchParams({ token }),
+  });
+  const record = async (runId: string, outcome: "success" | "failure", materialChange = false) => {
+    const response = await browser("/api/activity", {
+      method: "POST", headers: { authorization: `Bearer ${writer}` },
+      body: JSON.stringify({
+        routine: "hermes-daily-backup", runId, outcome, materialChange,
+        summary: `<check> ${runId}`, source: `${runId}.zip`,
+      }),
+    });
+    assert.equal(response.status, 201);
+  };
+
+  assert.equal((await browser("/dashboard")).status, 303);
+  assert.equal((await browser("/dashboard/sign-in")).status, 200);
+  for (const token of [reader, writer]) {
+    const denied = await signIn(token);
+    assert.equal(denied.status, 401);
+    assert.equal(denied.headers.has("set-cookie"), false);
+  }
+  assert.equal((await signIn(owner, "https://other.example")).status, 403);
+  const signedIn = await signIn(owner);
+  assert.equal(signedIn.status, 303);
+  const setCookie = signedIn.headers.get("set-cookie") ?? "";
+  assert.match(setCookie, /HttpOnly; SameSite=Strict/);
+  assert.doesNotMatch(setCookie, new RegExp(owner));
+  const cookie = setCookie.split(";")[0];
+  const headers = { cookie };
+  assert.equal((await browser("/api/activity", { headers })).status, 401);
+  const empty = await (await browser("/dashboard", { headers })).text();
+  for (const harness of ["Hermes", "Devin", "Codex", "Claude"]) assert.match(empty, new RegExp(harness));
+  assert.equal([...empty.matchAll(/No updates yet/g)].length, 4);
+
+  await record("first-success", "success");
+  await record("second-success", "success");
+  await record("failed-run", "failure");
+  await record("material-change", "success", true);
+  const dashboard = await browser("/dashboard", { headers });
+  assert.equal(dashboard.status, 200);
+  assert.equal(dashboard.headers.get("cache-control"), "no-store");
+  const html = await dashboard.text();
+  assert.match(html, /<details>[\s\S]*2 successful runs[\s\S]*second-success\.zip[\s\S]*first-success\.zip[\s\S]*<\/details>/);
+  assert.match(html, /Failed[\s\S]*failed-run\.zip/);
+  assert.match(html, /Material change[\s\S]*material-change\.zip/);
+  assert.match(html, /datetime="2026-12-14T08:00:00.000Z"/);
+  assert.match(html, /&lt;check&gt;/);
+  assert.doesNotMatch(html, /<check>/);
+  assert.equal([...html.matchAll(/No updates yet/g)].length, 3);
+
+  const signedOut = await browser("/dashboard/sign-out", {
+    method: "POST", headers: { ...headers, origin: service.url.origin },
+  });
+  assert.equal(signedOut.status, 303);
+  assert.match(signedOut.headers.get("set-cookie") ?? "", /Max-Age=0/);
+  assert.equal((await browser("/dashboard", { headers })).status, 303);
+  const secondCookie = (await signIn(owner)).headers.get("set-cookie")?.split(";")[0] ?? "";
+  now = new Date("2026-12-15T08:00:00Z");
+  assert.equal((await browser("/dashboard", { headers: { cookie: secondCookie } })).status, 303);
+});
+
+test("the remote dashboard requires its configured HTTPS origin and issues a Secure session", async (t) => {
+  const origin = "https://throughline.example";
+  const service = await startThroughline({
+    dbPath: ":memory:", port: 0, writer, reader, owner,
+    routine: "hermes-daily-backup", dashboardOrigin: origin,
+  });
+  t.after(() => service.close());
+  const signIn = new URL("/dashboard/sign-in", service.url);
+  const post = (host: string, requestOrigin: string) => new Promise<{
+    status: number | undefined; cookie: string;
+  }>((resolve, reject) => {
+    const req = request(signIn, { method: "POST", headers: { host, origin: requestOrigin } }, (response) => {
+      response.resume();
+      resolve({ status: response.statusCode, cookie: response.headers["set-cookie"]?.[0] ?? "" });
+    });
+    req.on("error", reject);
+    req.end(new URLSearchParams({ token: owner }).toString());
+  });
+  assert.equal((await post(service.url.host, origin)).status, 404);
+  assert.equal((await post("throughline.example", "http://throughline.example")).status, 403);
+  const accepted = await post("throughline.example", origin);
+  assert.equal(accepted.status, 303);
+  assert.match(accepted.cookie, /; Secure$/);
+  const remoteDashboard = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request(new URL("/dashboard", service.url), {
+      headers: { host: "throughline.example", cookie: accepted.cookie.split(";")[0] },
+    }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(remoteDashboard, 200);
+});

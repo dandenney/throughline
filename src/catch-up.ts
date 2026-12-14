@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { isRoutineSuccess } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
 import type { createProposalStore } from "./proposal.ts";
 import type { createRecapStore } from "./recap.ts";
@@ -39,7 +40,6 @@ export function createCatchUpStore(
     const through = new Date(throughDate).toISOString();
     const timeWindow = { startInclusive: from, endExclusive: through };
     const runs = activity.between(routine, timeWindow);
-    const isRoutineSuccess = (run: (typeof runs)[number]) => run.outcome === "success" && !run.materialChange;
     const successes = runs.filter(isRoutineSuccess);
     const memoryChanges = [
       ...recaps.changes(timeWindow),

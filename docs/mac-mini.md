@@ -44,3 +44,11 @@ The job stays running and restarts if it exits. Look in `$state_dir/stdout.log` 
 1. Set up [one existing Hermes job](activity-handoff.md#record-a-hermes-run) against the loopback endpoint and verify its Activity. For the [silent daily backup](activity-handoff.md#hermes-daily-full-backup-on-the-mac-mini), match the archive name to the Activity source.
 2. Configure the [Cloudflare tunnel and Codex reader](activity-handoff.md#read-from-outside-the-home-network). Run the tunnel as a service on the mini so it also resumes after boot. [Cloudflare macOS service setup](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/macos/)
 3. Complete the phone-hotspot test from a fresh Codex chat, then verify that the configured Side-by-Side reader returns actual upcoming events.
+
+## Open the private owner dashboard
+
+Set a distinct `THROUGHLINE_OWNER_TOKEN` in `service.env` and restart Throughline. If you are setting up local-only browser access, open `http://127.0.0.1:8787/dashboard` (adjust the port if configured) and sign in with the owner token. The dashboard reads the existing Activity for the configured Hermes routine. Expand the successful runs to inspect their individual sources and recording times.
+
+For phone or remote use, route the dashboard through your private HTTPS ingress. Configure `THROUGHLINE_DASHBOARD_ORIGIN` to the full browser origin, such as `https://throughline.example.com` without a trailing slash. Forward `/dashboard` and its subpaths to the loopback service, preserving the browser's Host header. After configuring the origin, use that HTTPS URL on both desktop and phone. The dashboard sets Secure session cookies in this mode. If your MCP ingress uses service-token-only access, use a browser-accessible private route for the owner dashboard. Keep the existing MCP and Hermes endpoints available for their authorized clients.
+
+Verify the newest recorded Hermes backup against the archive named in its source. Confirm the dashboard opens from desktop and phone, then use the existing live handoff check for the fresh Codex reader.
