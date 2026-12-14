@@ -1,10 +1,15 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isRoutineSuccess } from "./activity.ts";
+import { activityRunId, isRoutineSuccess } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
 import { readRequestBody, rejectMethod, send } from "./protocol.ts";
 
+import { itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
+import type { createRecapStore } from "./recap.ts";
+
+const projectPath = "/dashboard/projects";
+const dashboardSource = "Throughline dashboard";
 const dashboardPath = "/dashboard";
 const signInPath = "/dashboard/sign-in";
 const signOutPath = "/dashboard/sign-out";
@@ -18,9 +23,13 @@ const escapes: Record<string, string> = {
   "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
 };
 
-export const dashboardPaths = [dashboardPath, signInPath, signOutPath];
+export const dashboardPaths = [dashboardPath, signInPath, signOutPath, projectPath];
 
-type Activity = ReturnType<ReturnType<typeof createActivityStore>["list"]>["activity"][number];
+type ActivityStore = ReturnType<typeof createActivityStore>;
+type Activity = ReturnType<ActivityStore["list"]>["activity"][number];
+
+type Recaps = ReturnType<typeof createRecapStore>;
+type Project = ReturnType<Recaps["projects"]>[number];
 
 export function dashboardOrigin(value: string | undefined) {
   if (value === undefined) return undefined;
@@ -82,9 +91,75 @@ function sourceReference(source: string) {
   return label;
 }
 
+function recapContent(recap: NonNullable<Project["recap"]>, time: (iso: string) => string) {
+  return `<dl class="recap">
+    <dt>Status</dt><dd>${escape(recap.currentState)}</dd>
+    <dt>Next step</dt><dd>${escape(recap.nextStep)}</dd>
+    <dt>Recorded</dt><dd>${time(recap.recordedAt)}</dd>
+    <dt>Source</dt><dd>${sourceReference(recap.source)}</dd>
+    ${recap.unresolved.length ? `<dt>Unresolved</dt><dd><ul>${recap.unresolved.map((text) => `<li>${escape(text)}</li>`).join("")}</ul></dd>` : ""}
+  </dl>`;
+}
+
+function recapForm(project: Project) {
+  return `<details>
+    <summary>Save a Recap</summary>
+    <form class="project-form" action="${projectPath}" method="post">
+      <input type="hidden" name="itemId" value="${escape(project.itemId)}">
+      <input type="hidden" name="captureId" value="${randomUUID()}">
+      <label>Status <textarea name="currentState" required maxlength="${recapLimits.currentState}" rows="3"></textarea></label>
+      <label>Next step <textarea name="nextStep" required maxlength="${recapLimits.nextStep}" rows="2"></textarea></label>
+      <label>Unresolved (one per line) <textarea name="unresolved" rows="2"></textarea></label>
+      <label>Source <input name="source" required maxlength="${recapLimits.source}"></label>
+      <button name="action" value="save-recap">Save Recap</button>
+    </form>
+  </details>`;
+}
+
+function projectSection(
+  projects: Project[],
+  time: (iso: string) => string,
+  related: (id: string) => string,
+) {
+  const selected = projects.filter(({ tracked }) => tracked);
+  const putAway = projects.filter(({ tracked }) => !tracked);
+  const control = (project: Project, action: string, label: string) => `
+    <form action="${projectPath}" method="post">
+      <input type="hidden" name="itemId" value="${escape(project.itemId)}">
+      <button class="quiet-button" name="action" value="${action}">${label}</button>
+    </form>`;
+
+  return `<section class="projects" aria-labelledby="projects-title">
+    <h2 id="projects-title">Projects</h2>
+    <div class="project-list">
+      ${selected.map((project) => `<article class="panel project" id="project-${escape(project.itemId)}">
+        <h3>${escape(project.title)}</h3>
+        ${project.recap ? recapContent(project.recap, time) : '<p class="project-empty">No Recap yet.</p>'}
+        ${related(project.itemId)}
+        ${recapForm(project)}
+        ${control(project, "put-away", "Put away")}
+      </article>`).join("") || '<p class="panel empty">No selected projects.</p>'}
+      <details class="panel project">
+        <summary>Add project</summary>
+        <form class="project-form" action="${projectPath}" method="post">
+          <label>Project name <input name="title" required maxlength="${itemTitleLimit}"></label>
+          <button name="action" value="add">Add project</button>
+        </form>
+      </details>
+      ${putAway.length ? `<details class="panel project">
+        <summary>Put-away projects</summary>
+        <ul class="put-away">${putAway.map((project) => `<li>${escape(project.title)}
+          ${control(project, "restore", "Restore")}</li>`).join("")}</ul>
+      </details>` : ""}
+    </div>
+  </section>`;
+}
+
 function dashboardPage(
   response: ServerResponse,
-  activity: Activity[],
+  store: ActivityStore,
+  routine: string,
+  projects: Project[],
   timeZone: string,
 ) {
   const timestamp = new Intl.DateTimeFormat("en-US", {
@@ -92,13 +167,30 @@ function dashboardPage(
     timeZoneName: "short", timeZone,
   });
   const time = (iso: string) => `<time datetime="${escape(iso)}">${escape(timestamp.format(new Date(iso)))}</time>`;
+  const activity = store.list(routine).activity;
   const successes = activity.filter(isRoutineSuccess);
-  const run = (entry: Activity) => {
+  const projectsById = new Map(projects.map((project) => [project.itemId, project]));
+  const options = projects.map((project) =>
+    `<option value="${escape(project.itemId)}">${escape(project.title)}${project.tracked ? "" : " (put away)"}</option>`
+  ).join("");
+  const run = (entry: Activity, association = true) => {
+    const project = entry.itemId ? projectsById.get(entry.itemId) : undefined;
     const label = entry.outcome === "failure" ? "Failed" : entry.materialChange ? "Material change" : "Succeeded";
     return `<li class="run">
       <div class="run-heading"><span class="outcome ${entry.outcome}">${label}</span>${time(entry.recordedAt)}</div>
       <p>${escape(entry.summary)}</p>
-      <dl><dt>Source</dt><dd>${sourceReference(entry.source)}</dd></dl>
+      <dl><dt>Source</dt><dd>${sourceReference(entry.source)}</dd>
+        ${association ? `<dt>Project</dt><dd>${project?.tracked
+          ? `<a href="#project-${escape(project.itemId)}">${escape(project.title)}</a>`
+          : escape(project?.title ?? entry.itemId ?? "Unmatched")}</dd>` : ""}
+      </dl>
+      ${association && !entry.itemId && options ? `<form class="activity-attach" action="${projectPath}" method="post">
+        <input type="hidden" name="runId" value="${escape(entry.runId)}">
+        <label>Attach to project <select name="itemId" required>
+          <option value="">Choose a project</option>${options}
+        </select></label>
+        <button class="quiet-button" name="action" value="attach">Attach</button>
+      </form>` : ""}
     </li>`;
   };
   const feed = activity.flatMap((entry) => {
@@ -107,9 +199,16 @@ function dashboardPage(
     const label = successes.length === 1 ? "1 successful run" : `${successes.length} successful runs`;
     return `<li class="run"><details>
       <summary>${label} <span class="routine">${escape(entry.routine)}</span></summary>
-      <ul>${successes.map(run).join("")}</ul>
+      <ul>${successes.map((success) => run(success)).join("")}</ul>
     </details></li>`;
   });
+
+  const related = (id: string) => {
+    const matches = store.related(routine, id);
+    return `<details class="related"><summary>Related Activity</summary>
+      ${matches.length ? `<ul>${matches.map((entry) => run(entry, false)).join("")}</ul>` : "<p>No related Activity yet.</p>"}
+    </details>`;
+  };
 
   page(response, 200, "Dashboard", `
 <header class="topbar">
@@ -120,6 +219,7 @@ function dashboardPage(
 </header>
 <main class="dashboard">
   <h1>Dashboard</h1>
+  ${projectSection(projects, time, related)}
   <div class="dashboard-grid">
     <section aria-labelledby="activity-title">
       <h2 id="activity-title">Recent Activity</h2>
@@ -141,22 +241,24 @@ function dashboardPage(
 </main>`);
 }
 
-async function readToken(request: IncomingMessage, response: ServerResponse) {
-  const body = await readRequestBody(request, 16 * 1024);
+async function readForm(request: IncomingMessage, response: ServerResponse, limit: number) {
+  const body = await readRequestBody(request, limit);
   if (body === undefined) {
     response.setHeader("connection", "close");
     send(response, 413, { error: "Request body is too large." });
     return;
   }
-  return new URLSearchParams(body).get("token") ?? "";
+  return new URLSearchParams(body);
 }
 
 export function createDashboard({
-  origin, authenticate, activity, timeZone, now,
+  origin, authenticate, activity, routine, recaps, timeZone, now,
 }: {
   origin: string | undefined;
   authenticate: (token: string) => boolean;
-  activity: () => Activity[];
+  activity: ActivityStore;
+  routine: string;
+  recaps: Recaps;
   timeZone: string;
   now: () => Date;
 }) {
@@ -180,7 +282,7 @@ export function createDashboard({
       if (path === signInPath) return signInPage(response);
       if (path !== dashboardPath) return rejectMethod(response, "POST");
       if (!sessions.has(id)) return redirect(response, signInPath);
-      return dashboardPage(response, activity(), timeZone);
+      return dashboardPage(response, activity, routine, recaps.projects(), timeZone);
     }
 
     if (path === dashboardPath) return rejectMethod(response, "GET");
@@ -192,13 +294,73 @@ export function createDashboard({
       return redirect(response, signInPath);
     }
 
-    const token = await readToken(request, response);
-    if (token === undefined) return;
-    if (!authenticate(token)) return signInPage(response, 401);
+    if (path === projectPath && !sessions.has(id)) return redirect(response, signInPath);
+    const form = await readForm(request, response, path === projectPath ? 192 * 1024 : 16 * 1024);
+    if (!form) return;
+    if (path === projectPath) {
+      if ((sessions.get(id) ?? 0) <= now().getTime()) return redirect(response, signInPath);
+      if (form.get("action") === "attach") {
+        const run = activityRunId.safeParse(form.get("runId"));
+        const project = itemId.safeParse(form.get("itemId"));
+        if (!run.success || !project.success || !activity.attach(routine, run.data, project.data)) {
+          return projectError(response, 409, "Could not attach this Activity. It may already have a project.");
+        }
+        return redirect(response, `${dashboardPath}#activity-title`);
+      }
+      return updateProject(response, form, recaps);
+    }
+    if (!authenticate(form.get("token") ?? "")) return signInPage(response, 401);
     sessions.delete(id);
     const session = randomBytes(sessionBytes).toString("hex");
     sessions.set(session, current + sessionAge * 1000);
     response.setHeader("set-cookie", cookie(session, sessionAge));
     redirect(response, dashboardPath);
   };
+}
+
+function projectError(response: ServerResponse, status: number, message: string) {
+  page(response, status, "Project update", `<main class="sign-in">
+    <h1>Project update</h1><p class="error" role="alert">${escape(message)}</p>
+    <a href="${dashboardPath}#projects-title">Back to projects</a>
+  </main>`);
+}
+
+function updateProject(response: ServerResponse, form: URLSearchParams, recaps: Recaps) {
+  const action = form.get("action");
+  if (action === "add") {
+    const title = itemTitle.safeParse(form.get("title"));
+    if (!title.success) return projectError(response, 400, `Enter a project name up to ${itemTitleLimit} characters.`);
+    const slug = title.data.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "")
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-/, "").slice(0, 100).replace(/-$/, "");
+    const suffix = createHash("sha256").update(title.data).digest("hex").slice(0, 12);
+    const alternateId = slug ? `${slug.slice(0, 87).replace(/-$/, "")}-${suffix}` : `project-${suffix}`;
+    const result = recaps.addProject(slug || alternateId, alternateId, title.data, dashboardSource);
+    if (result === "put-away") return projectError(response, 409, "Restore this project from Put-away projects.");
+    if (result === "conflict") return projectError(response, 409, "This project ID is already in use.");
+  } else if (action === "save-recap") {
+    const input = recapInput.safeParse({
+      itemId: form.get("itemId"),
+      captureId: form.get("captureId"),
+      currentState: form.get("currentState"),
+      nextStep: form.get("nextStep"),
+      unresolved: (form.get("unresolved") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+      source: form.get("source"),
+    });
+    if (!input.success) {
+      return projectError(response, 400, `Enter a status, next step, and source. Use up to ${recapLimits.unresolvedCount} unresolved lines of ${recapLimits.unresolvedLine} characters each.`);
+    }
+    if (!recaps.isProject(input.data.itemId)) return projectError(response, 404, "Project not found.");
+    const result = recaps.saveRecap(input.data);
+    if (result.status === "unknown-item") return projectError(response, 404, "Project not found.");
+    if (result.status === "conflict") return projectError(response, 409, "This Recap form was already submitted. Open a new form to save another Recap.");
+    return redirect(response, `${dashboardPath}#project-${input.data.itemId}`);
+  } else if (action === "put-away" || action === "restore") {
+    const id = itemId.safeParse(form.get("itemId"));
+    if (!id.success || !recaps.selectProject(id.data, action === "restore", dashboardSource)) {
+      return projectError(response, 404, "Project not found.");
+    }
+  } else {
+    return projectError(response, 400, "Choose a project action.");
+  }
+  redirect(response, `${dashboardPath}#projects-title`);
 }

@@ -5,9 +5,11 @@ import { z } from "zod";
 import { withWriteTransaction } from "./database.ts";
 
 const HISTORY_PAGE_SIZE = 20;
-const itemTitle = z.string().trim().min(1).max(200);
+export const itemTitleLimit = 200;
+export const recapLimits = { currentState: 4000, unresolvedLine: 500, unresolvedCount: 12, nextStep: 1000, source: 1000 } as const;
+export const itemTitle = z.string().trim().min(1).max(itemTitleLimit);
 const itemKind = z.enum(["project", "routine", "possibility"]);
-export const memorySource = z.string().trim().min(1).max(1000);
+export const memorySource = z.string().trim().min(1).max(recapLimits.source);
 export const itemId = z.string().trim().max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
 export const overviewItemInput = z.strictObject({
@@ -20,9 +22,9 @@ export const overviewItemInput = z.strictObject({
 
 export const captureId = z.string().trim().min(1).max(200);
 const recapState = z.strictObject({
-  currentState: z.string().trim().min(1).max(4000),
-  unresolved: z.array(z.string().trim().min(1).max(500)).max(12),
-  nextStep: z.string().trim().min(1).max(1000),
+  currentState: z.string().trim().min(1).max(recapLimits.currentState),
+  unresolved: z.array(z.string().trim().min(1).max(recapLimits.unresolvedLine)).max(recapLimits.unresolvedCount),
+  nextStep: z.string().trim().min(1).max(recapLimits.nextStep),
 });
 export const recapInput = recapState.extend({
   itemId,
@@ -130,6 +132,15 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
   const trackedItems = database.prepare(`
     SELECT * FROM overview_item WHERE tracked = 1 ORDER BY title COLLATE NOCASE, itemId
   `);
+  const projects = database.prepare("SELECT * FROM overview_item WHERE kind = 'project' ORDER BY title COLLATE NOCASE, itemId");
+  const addProject = database.prepare(`
+    INSERT INTO overview_item (itemId, title, kind, tracked, source, recordedAt)
+    VALUES (?, ?, 'project', 1, ?, ?) ON CONFLICT (itemId) DO NOTHING
+  `);
+  const selectProject = database.prepare(`
+    UPDATE overview_item SET tracked = ?, source = ?, recordedAt = ?
+    WHERE itemId = ? AND kind = 'project' AND tracked <> ?
+  `);
   const latest = database.prepare("SELECT * FROM recap WHERE itemId = ? ORDER BY rowid DESC LIMIT 1");
   const findItem = database.prepare("SELECT * FROM overview_item WHERE itemId = ?");
   const seedItem = database.prepare(`
@@ -182,6 +193,30 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
   }
 
   return {
+    isProject(id: string) {
+      return (findItem.get(id) as OverviewRow | undefined)?.kind === "project";
+    },
+    projects() {
+      return (projects.all() as OverviewRow[]).map((row) => ({
+        ...row, tracked: Boolean(row.tracked), recap: getRecap(row.itemId),
+      }));
+    },
+    addProject(id: string, alternateId: string, title: string, source: string) {
+      return withWriteTransaction(database, () => {
+        for (const candidate of new Set([id, alternateId])) {
+          if (addProject.run(candidate, title, source, now().toISOString()).changes === 1) return "added";
+          const existing = findItem.get(candidate) as OverviewRow;
+          if (existing.kind === "project" && existing.title === title) {
+            return existing.tracked ? "selected" : "put-away";
+          }
+        }
+        return "conflict";
+      });
+    },
+    selectProject(id: string, tracked: boolean, source: string) {
+      selectProject.run(Number(tracked), source, now().toISOString(), id, Number(tracked));
+      return (findItem.get(id) as OverviewRow | undefined)?.kind === "project";
+    },
     setItem(item: OverviewInput) {
       const { itemId, title, kind, tracked, source } = item;
       const row = (setItem.get(itemId, title, kind, Number(tracked), source, now().toISOString())

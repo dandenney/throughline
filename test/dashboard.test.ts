@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { request } from "node:http";
 import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { startThroughline } from "../src/server.ts";
 
 const writer = "test-dashboard-writer-credential-0000";
@@ -112,4 +114,103 @@ test("the remote dashboard requires its configured HTTPS origin and issues a Sec
     req.end();
   });
   assert.equal(remoteDashboard, 200);
+});
+
+test("the owner can add and put away a project with no Recap, then restore it", async (t) => {
+  const { view, post } = await projectBrowser(t);
+  assert.match(await view(), /No selected projects/);
+  assert.equal((await post({ action: "add", title: "Reading Room" }, "")).status, 303);
+  assert.equal((await post({ action: "add", title: "Reading Room" }, undefined, "https://other.example")).status, 403);
+  assert.equal((await post({ action: "add", title: "Reading Room" })).status, 303);
+  assert.match(await view(), /Reading Room[\s\S]*No Recap yet/);
+  assert.equal((await post({ action: "add", title: "Reading-Room" })).status, 303);
+  assert.match(await view(), /<h3>Reading-Room<\/h3>/);
+  assert.equal((await post({ action: "put-away", itemId: "reading-room" })).status, 303);
+  assert.match(await view(), /Put-away projects[\s\S]*Reading Room[\s\S]*Restore/);
+  assert.equal((await post({ action: "restore", itemId: "reading-room" })).status, 303);
+  assert.match(await view(), /Reading Room[\s\S]*No Recap yet/);
+});
+
+async function projectBrowser(t: import("node:test").TestContext) {
+  const service = await startThroughline({
+    dbPath: ":memory:", port: 0, writer, reader, owner, routine: "daily-update",
+    now: () => new Date("2026-12-14T08:00:00Z"),
+  });
+  t.after(() => service.close());
+  const signIn = await fetch(new URL("/dashboard/sign-in", service.url), {
+    method: "POST", headers: { origin: service.url.origin },
+    body: new URLSearchParams({ token: owner }), redirect: "manual",
+  });
+  const session = signIn.headers.get("set-cookie")?.split(";")[0] ?? "";
+  return {
+    url: service.url,
+    async view() {
+      const response = await fetch(new URL("/dashboard", service.url), { headers: { cookie: session } });
+      assert.equal(response.status, 200);
+      return response.text();
+    },
+    post(fields: Record<string, string>, cookie = session, origin = service.url.origin) {
+      return fetch(new URL("/dashboard/projects", service.url), {
+        method: "POST", headers: { cookie, origin },
+        body: new URLSearchParams(fields), redirect: "manual",
+      });
+    },
+  };
+}
+
+test("a browser Recap becomes the current project handoff in a fresh chat", async (t) => {
+  const { url, view, post } = await projectBrowser(t);
+  await post({ action: "add", title: "Field notes" });
+  const captureId = (await view()).match(/name="captureId" value="([^"]+)"/)?.[1];
+  assert.ok(captureId);
+  assert.equal((await post({
+    action: "save-recap", itemId: "field-notes", captureId,
+    currentState: "The <draft> is ready.", nextStep: "Send for review.",
+    unresolved: "Map labels\nPhoto credits", source: "https://example.com/notes",
+  })).status, 303);
+  const html = await view();
+  assert.match(html, /The &lt;draft&gt; is ready\./);
+  assert.match(html, /Send for review\./);
+  assert.match(html, /datetime="2026-12-14T08:00:00.000Z"/);
+  assert.match(html, /href="https:\/\/example\.com\/notes"/);
+
+  const chat = new Client({ name: "fresh-project-chat", version: "0.1.0" });
+  try {
+    await chat.connect(new StreamableHTTPClientTransport(new URL("/mcp", url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const result = await chat.callTool({ name: "get_recap", arguments: { itemId: "field-notes" } });
+    assert.deepEqual(result.structuredContent, { recap: {
+      itemId: "field-notes", captureId, currentState: "The <draft> is ready.",
+      nextStep: "Send for review.", unresolved: ["Map labels", "Photo credits"],
+      source: "https://example.com/notes", recordedAt: "2026-12-14T08:00:00.000Z",
+    } });
+  } finally {
+    await chat.close();
+  }
+});
+
+test("Activity can point to a put-away project or be attached later by the owner", async (t) => {
+  const { url, view, post } = await projectBrowser(t);
+  const record = (runId: string, summary: string, itemId?: string) => fetch(new URL("/api/activity", url), {
+    method: "POST", headers: { authorization: `Bearer ${writer}` },
+    body: JSON.stringify({ routine: "daily-update", runId, summary, source: "Run log", outcome: "failure", itemId }),
+  });
+  await post({ action: "add", title: "Field notes" });
+  await post({ action: "put-away", itemId: "field-notes" });
+  assert.equal((await record("known", "Linked capture", "field-notes")).status, 201);
+  assert.equal((await record("unknown", "Unmatched capture", "unknown-project")).status, 201);
+  let html = await view();
+  assert.match(html, /Put-away projects[\s\S]*Field notes[\s\S]*Restore/);
+  assert.match(html, /Linked capture[\s\S]*Field notes/);
+  assert.match(html, /Unmatched capture[\s\S]*Attach/);
+  assert.equal((await post({ action: "attach", runId: "unknown", itemId: "field-notes" })).status, 303);
+  assert.equal((await record("unknown", "Unmatched capture", "unknown-project")).status, 200);
+  html = await view();
+  assert.match(html, /No selected projects/);
+  assert.match(html, /Unmatched capture[\s\S]*Field notes/);
+  assert.doesNotMatch(html, /<button[^>]*>Attach<\/button>/);
+  await post({ action: "restore", itemId: "field-notes" });
+  html = await view();
+  assert.match(html, /Related Activity[\s\S]*Unmatched capture[\s\S]*Linked capture[\s\S]*Recent Activity/);
 });

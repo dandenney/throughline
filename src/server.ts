@@ -93,8 +93,8 @@ export async function startThroughline(options: Options) {
       database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
       return withWriteTransaction(database, () => {
         const stores = {
-          activity: createActivityStore(database, now, calendar),
           recaps: createRecapStore(database, now),
+          activity: createActivityStore(database, now, calendar),
           proposals: createProposalStore(database, now),
         };
         return { ...stores, exercises: createExerciseStore(database, now, calendar), catchUp: createCatchUpStore(database, stores, routine, now, calendar) };
@@ -113,7 +113,9 @@ export async function startThroughline(options: Options) {
   const dashboard = options.owner && createDashboard({
     origin,
     authenticate: (token) => roleForToken(token) === "owner",
-    activity: () => activity.list(routine).activity,
+    activity,
+    routine,
+    recaps,
     timeZone: calendar.timeZone,
     now,
   });
