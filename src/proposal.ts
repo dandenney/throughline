@@ -63,7 +63,9 @@ export function createProposalStore(database: DatabaseSync) {
       if (!findProposal.get(itemId, proposalId)) return { status: "unknown-proposal" as const };
       const row = insertCommitment.get(itemId, proposalId, source, new Date().toISOString()) as Commitment | undefined;
       if (row) return { status: "created" as const, commitment: row };
-      return { status: "replayed" as const, commitment: findCommitment.get(itemId, proposalId) as Commitment };
+      const existing = findCommitment.get(itemId, proposalId) as Commitment;
+      if (existing.source !== source) return { status: "conflict" as const };
+      return { status: "replayed" as const, commitment: existing };
     },
     list(id: string) {
       return {

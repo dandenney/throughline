@@ -2,6 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
+const HISTORY_PAGE_SIZE = 20;
 const itemTitle = z.string().trim().min(1).max(200);
 const itemKind = z.enum(["project", "routine", "possibility"]);
 export const memorySource = z.string().trim().min(1).max(1000);
@@ -111,6 +112,15 @@ export function createRecapStore(database: DatabaseSync) {
 
   const findCorrection = database.prepare("SELECT supersedesCaptureId FROM recap_correction WHERE itemId = ? AND captureId = ?");
   const insertCorrection = database.prepare("INSERT INTO recap_correction (itemId, captureId, supersedesCaptureId) VALUES (?, ?, ?)");
+  const history = database.prepare(`
+    SELECT r.captureId, r.source, r.recordedAt, c.supersedesCaptureId
+    FROM recap r
+    LEFT JOIN recap_correction c ON c.itemId = r.itemId AND c.captureId = r.captureId
+    WHERE r.itemId = ? AND (? IS NULL OR r.rowid < (
+      SELECT rowid FROM recap WHERE itemId = r.itemId AND captureId = ?
+    ))
+    ORDER BY r.rowid DESC LIMIT ?
+  `);
 
   function readRecap(row: RecapRow) {
     const lineage = findCorrection.get(row.itemId, row.captureId) as { supersedesCaptureId: string } | undefined;
@@ -198,5 +208,15 @@ export function createRecapStore(database: DatabaseSync) {
       });
     },
     getRecap,
+    history(id: string, before?: string) {
+      if (before !== undefined && !find.get(id, before)) return null;
+      const rows = history.all(id, before ?? null, before ?? null, HISTORY_PAGE_SIZE + 1) as {
+        captureId: string; source: string; recordedAt: string; supersedesCaptureId: string | null;
+      }[];
+      return {
+        captures: rows.slice(0, HISTORY_PAGE_SIZE),
+        nextBeforeCaptureId: rows.length > HISTORY_PAGE_SIZE ? rows[HISTORY_PAGE_SIZE - 1].captureId : null,
+      };
+    },
   };
 }

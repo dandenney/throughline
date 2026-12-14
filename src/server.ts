@@ -10,6 +10,8 @@ import { createActivityStore, newActivity, routineName } from "./activity.ts";
 import { commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
 
+type Role = "writer" | "reader" | "owner" | "proposer";
+
 type Options = {
   dbPath: string;
   writer: string;
@@ -27,9 +29,15 @@ const CORRECTION_ERRORS = {
   conflict: { status: 409, error: "A different capture already uses this ID." },
   stale: { status: 409, error: "Read the current Recap before correcting it." },
 } as const;
-const PROPOSAL_CONFLICT = "A different Proposal already uses this ID.";
-const UNKNOWN_PROPOSAL = "No Proposal exists with that ID for this item.";
-const PROPOSAL_ITEM_REQUIRED = "Add the item before saving its Proposal.";
+const UNKNOWN_HISTORY_CURSOR = "No Recap exists with that capture ID for this item.";
+const PROPOSAL_ERRORS = {
+  "unknown-item": { status: 404, error: "Add the item before saving its Proposal." },
+  conflict: { status: 409, error: "A different Proposal already uses this ID." },
+} as const;
+const ADOPTION_ERRORS = {
+  "unknown-proposal": { status: 404, error: "No Proposal exists with that ID for this item." },
+  conflict: { status: 409, error: "This Commitment already has a different source." },
+} as const;
 const RUN_CONFLICT = "This run already has a different Activity.";
 const RECAP_CONFLICT = "A different Recap already uses this capture ID.";
 const UNKNOWN_ITEM = "Provide the title and kind in newItem for a Recap about a new item.";
@@ -88,12 +96,16 @@ function rejectMethod(response: ServerResponse, allow: string) {
   send(response, 405, { error: "Method not allowed." });
 }
 
+function canReadMemory(role: Role) {
+  return role === "reader" || role === "owner";
+}
+
 export async function startThroughline(options: Options) {
-  const tokens = [
+  const tokens: { role: Role; token: string }[] = [
     { role: "writer", token: options.writer },
     { role: "reader", token: options.reader },
-    ...(options.owner === undefined ? [] : [{ role: "owner", token: options.owner }]),
-    ...(options.proposalWriter === undefined ? [] : [{ role: "proposer", token: options.proposalWriter.token }]),
+    ...(options.owner === undefined ? [] : [{ role: "owner" as const, token: options.owner }]),
+    ...(options.proposalWriter === undefined ? [] : [{ role: "proposer" as const, token: options.proposalWriter.token }]),
   ];
   for (const { role, token } of tokens) {
     if (!/^[A-Za-z0-9_-]{32,}$/.test(token)) {
@@ -177,9 +189,19 @@ export async function startThroughline(options: Options) {
 
   function saveProposalTool(input: Infer<typeof proposalInput>) {
     const result = proposals.save(input);
-    if (result.status === "unknown-item") return toolError(PROPOSAL_ITEM_REQUIRED);
-    if (result.status === "conflict") return toolError(PROPOSAL_CONFLICT);
-    return toolResult({ proposal: result.proposal });
+    if (result.status === "created" || result.status === "replayed") return toolResult({ proposal: result.proposal });
+    return toolError(PROPOSAL_ERRORS[result.status].error);
+  }
+
+  function handleRecapHistory(request: IncomingMessage, response: ServerResponse, url: URL, role: Role) {
+    if (request.method !== "GET") return rejectMethod(response, "GET");
+    if (!canReadMemory(role)) return send(response, 403, { error: "A reader or owner credential is required." });
+    const item = itemId.safeParse(url.searchParams.get("itemId"));
+    const before = captureId.optional().safeParse(url.searchParams.get("beforeCaptureId") ?? undefined);
+    if (!item.success || !before.success) return send(response, 400, { error: "Provide an itemId and optional beforeCaptureId." });
+    const result = recaps.history(item.data, before.data);
+    if (!result) return send(response, 404, { error: UNKNOWN_HISTORY_CURSOR });
+    return send(response, 200, result);
   }
 
   async function handleCorrection(request: IncomingMessage, response: ServerResponse, isOwner: boolean) {
@@ -198,19 +220,22 @@ export async function startThroughline(options: Options) {
     return send(response, failure.status, { error: failure.error });
   }
 
-  async function handleProposals(request: IncomingMessage, response: ServerResponse, url: URL, role: string) {
+  async function handleProposals(request: IncomingMessage, response: ServerResponse, url: URL, role: Role) {
     if (url.pathname === "/api/commitments") {
       if (request.method !== "POST") return rejectMethod(response, "POST");
-      if (role !== "owner") return send(response, 403, { error: "Adopting a Commitment requires owner credentials." });
+      if (role !== "owner") return send(response, 403, { error: "Adopting a Proposal requires owner credentials." });
       const input = await readBody(request, response, commitmentInput, "Provide itemId, proposalId, and the owner's source.");
       if (!input) return;
       const result = proposals.adopt(input);
-      if (result.status === "unknown-proposal") return send(response, 404, { error: UNKNOWN_PROPOSAL });
-      return send(response, result.status === "created" ? 201 : 200, result.commitment);
+      if (result.status === "created" || result.status === "replayed") {
+        return send(response, result.status === "created" ? 201 : 200, result.commitment);
+      }
+      const failure = ADOPTION_ERRORS[result.status];
+      return send(response, failure.status, { error: failure.error });
     }
 
     if (request.method === "GET") {
-      if (role !== "owner" && role !== "reader") return send(response, 403, { error: "A reader or owner credential is required." });
+      if (!canReadMemory(role)) return send(response, 403, { error: "A reader or owner credential is required." });
       const parsed = itemId.safeParse(url.searchParams.get("itemId"));
       if (!parsed.success) return send(response, 400, { error: "Provide an itemId." });
       return send(response, 200, proposals.list(parsed.data));
@@ -223,14 +248,16 @@ export async function startThroughline(options: Options) {
       return send(response, 403, { error: "Writer is not authorized for this item." });
     }
     const result = proposals.save(input);
-    if (result.status === "unknown-item") return send(response, 404, { error: PROPOSAL_ITEM_REQUIRED });
-    if (result.status === "conflict") return send(response, 409, { error: PROPOSAL_CONFLICT });
-    return send(response, result.status === "created" ? 201 : 200, result.proposal);
+    if (result.status === "created" || result.status === "replayed") {
+      return send(response, result.status === "created" ? 201 : 200, result.proposal);
+    }
+    const failure = PROPOSAL_ERRORS[result.status];
+    return send(response, failure.status, { error: failure.error });
   }
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://localhost");
-    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/proposals", "/api/commitments", "/mcp"].includes(url.pathname)) {
+    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/mcp"].includes(url.pathname)) {
       send(response, 404, { error: "Unknown endpoint." });
       return;
     }
@@ -278,7 +305,7 @@ export async function startThroughline(options: Options) {
           inputSchema: scopedProposalInput,
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (input) => saveProposalTool({ ...input, itemId: proposalItemId }));
-      } else {
+      } else if (canReadMemory(role)) {
         mcp.registerTool("list_activity", {
           description: "Read recent Activities for the connected routine, with sources and recording times.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -292,6 +319,14 @@ export async function startThroughline(options: Options) {
           inputSchema: { itemId, captureId: captureId.optional() },
           annotations: { readOnlyHint: true, openWorldHint: false },
         }, (input) => toolResult({ recap: recaps.getRecap(input.itemId, input.captureId) }));
+        mcp.registerTool("get_recap_history", {
+          description: "Find past Recap capture IDs, sources, recording times, and any correction links. Inspect a chosen version with get_recap. Pass nextBeforeCaptureId to retrieve the next page.",
+          inputSchema: { itemId, beforeCaptureId: captureId.optional() },
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }, (input) => {
+          const result = recaps.history(input.itemId, input.beforeCaptureId);
+          return result ? toolResult(result) : toolError(UNKNOWN_HISTORY_CURSOR);
+        });
         mcp.registerTool("get_proposals", {
           description: "Read an item's sourced Proposals and Commitments. A Proposal is only a Commitment when its ID appears in commitments.",
           inputSchema: { itemId },
@@ -319,8 +354,8 @@ export async function startThroughline(options: Options) {
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (input) => {
           const result = proposals.adopt(input);
-          if (result.status === "unknown-proposal") return toolError(UNKNOWN_PROPOSAL);
-          return toolResult({ commitment: result.commitment });
+          if (result.status === "created" || result.status === "replayed") return toolResult({ commitment: result.commitment });
+          return toolError(ADOPTION_ERRORS[result.status].error);
         });
         mcp.registerTool("set_overview_item", {
           description: "At the owner's request, add or update a project, routine, or possibility using a stable itemId. Use tracked=false to put it away without removing its Recaps.",
@@ -347,6 +382,11 @@ export async function startThroughline(options: Options) {
       return;
     }
 
+    if (url.pathname === "/api/recaps/history") {
+      handleRecapHistory(request, response, url, role);
+      return;
+    }
+
     if (url.pathname === "/api/recaps/corrections") {
       await handleCorrection(request, response, isOwner);
       return;
@@ -358,12 +398,12 @@ export async function startThroughline(options: Options) {
     }
 
     if (url.pathname !== "/api/activity") {
-      if (isActivityWriter || role === "proposer") send(response, 403, { error: "Credential cannot perform this operation." });
+      if (!canReadMemory(role)) send(response, 403, { error: "Credential cannot perform this operation." });
       else await handleRecaps(request, response, url, isOwner);
       return;
     }
 
-    if (request.method === "GET" && (role === "reader" || isOwner)) {
+    if (request.method === "GET" && canReadMemory(role)) {
       send(response, 200, activity.list(routine));
       return;
     }

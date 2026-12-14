@@ -60,6 +60,13 @@ test("a scoped agent can propose an idea and only the owner can adopt it", async
     assert.equal(committed.status, 201);
     const commitment = await committed.json();
     assert.deepEqual(commitment, { ...adoption, recordedAt: commitment.recordedAt });
+    const retry = await request(service.url, "/api/commitments", owner, "POST", adoption);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), commitment);
+    const conflict = await request(service.url, "/api/commitments", owner, "POST", {
+      ...adoption, source: "Conflicting owner source",
+    });
+    assert.equal(conflict.status, 409);
     assert.deepEqual(await (await request(service.url, query, reader)).json(), {
       proposals: [saved], commitments: [commitment],
     });
@@ -169,6 +176,18 @@ test("an owner correction changes the current Recap and lets a fresh reader insp
     assert.equal(stale.status, 409);
     const overview = await request(service.url, "/api/overview", reader);
     assert.deepEqual((await overview.json()).items[0].recap, recap);
+
+    const newer = await request(service.url, "/api/recaps", owner, "POST", {
+      ...original, captureId: "later", currentState: "Mobile layout reviewed", source: "Later owner recap",
+    });
+    assert.equal(newer.status, 201);
+    const history = await fresh.callTool({ name: "get_recap_history", arguments: { itemId: item.itemId } });
+    const index = history.structuredContent as { captures: { captureId: string; supersedesCaptureId?: string }[] };
+    assert.deepEqual(index.captures.map((entry) => entry.captureId), ["later", correction.captureId, original.captureId]);
+    assert.equal(index.captures[1].supersedesCaptureId, original.captureId);
+    const earlierPage = await request(service.url, "/api/recaps/history?itemId=reading-room&beforeCaptureId=mobile-correction", reader);
+    assert.equal(earlierPage.status, 200);
+    assert.deepEqual((await earlierPage.json()).captures.map((entry: { captureId: string }) => entry.captureId), [original.captureId]);
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await service.close();
