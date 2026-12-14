@@ -79,7 +79,7 @@ test("an authorized reader gets ongoing and future plans alongside recent Activi
           },
         ],
       },
-      recentActivity: [recent],
+      recentActivity: [{ ...recent, localDate: "2026-12-13" }],
     });
     await fresh.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
       requestInit: { headers: { authorization: `Bearer ${reader}` } },

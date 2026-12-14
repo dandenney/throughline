@@ -151,7 +151,10 @@ export async function startThroughline(options: Options) {
   async function upcomingView() {
     const today = calendar.date(now().getTime());
     const sideBySide = await upcomingEvents(options.sideBySide, today);
-    return { today, timeZone: calendar.timeZone, sideBySide, recentActivity: activity.list(routine).activity };
+    const recentActivity = activity.list(routine).activity.map((record) => ({
+      ...record, localDate: calendar.date(record.recordedAt),
+    }));
+    return { today, timeZone: calendar.timeZone, sideBySide, recentActivity };
   }
 
   async function handleRecaps(request: IncomingMessage, response: ServerResponse, url: URL, isOwner: boolean) {
@@ -327,7 +330,7 @@ export async function startThroughline(options: Options) {
         }, (input) => saveProposalTool({ ...input, itemId: proposalItemId }));
       } else if (canReadMemory(role)) {
         mcp.registerTool("get_upcoming", {
-          description: "Show upcoming and ongoing Side-by-Side plans alongside recent Throughline Activity. Give dates and planning statuses. Link to each event when available and cite Side-by-Side as the source. An unavailable source means the upcoming schedule could not be checked.",
+          description: "Show upcoming and ongoing Side-by-Side plans alongside recent Throughline Activity. Give event dates and planning statuses. Link to each event when available, cite Side-by-Side as the source, and use localDate when stating the date of an Activity. An unavailable source means the upcoming schedule could not be checked.",
           annotations: { readOnlyHint: true, openWorldHint: false },
         }, async () => toolResult(await upcomingView()));
         mcp.registerTool("catch_up", {
