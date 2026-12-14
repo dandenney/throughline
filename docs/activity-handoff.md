@@ -18,7 +18,15 @@ Generate each token independently with `openssl rand -hex 32`. The process liste
 
 ## Record a Hermes run
 
-From the selected job's completion step, send one JSON request to `POST /api/activity` with its writer token in the Authorization header as a Bearer credential. Keep the token in the job's environment or secret store. The job should report its actual outcome and a short shareable summary.
+On the Hermes host, register the Throughline MCP endpoint with the writer token. If Throughline runs on the same machine, use the loopback URL.
+
+```sh
+hermes mcp add throughline --url http://127.0.0.1:8787/mcp
+```
+
+Select bearer authentication in the terminal prompt and supply the writer token there. When the chosen job finishes, have it call `record_activity` with its stable run ID, actual outcome, short shareable summary, and source. The tool takes the routine from the writer's grant. Hermes can confirm what was saved in its existing Discord delivery after the tool succeeds.
+
+A script-based job can send the following JSON to `POST /api/activity` instead. Pass the token as a Bearer credential via the Authorization header and keep it in the job's environment or secret store.
 
 ```json
 {
