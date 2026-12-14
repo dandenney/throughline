@@ -175,7 +175,8 @@ function dashboardPage(
   ).join("");
   const run = (entry: Activity, association = true) => {
     const project = entry.itemId ? projectsById.get(entry.itemId) : undefined;
-    const label = entry.outcome === "failure" ? "Failed" : entry.materialChange ? "Material change" : "Succeeded";
+    const outcome = entry.outcome === "failure" ? "Failed" : "Succeeded";
+    const label = entry.materialChange ? `${outcome} · Material change` : outcome;
     return `<li class="run">
       <div class="run-heading"><span class="outcome ${entry.outcome}">${label}</span>${time(entry.recordedAt)}</div>
       <p>${escape(entry.summary)}</p>

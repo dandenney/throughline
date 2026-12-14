@@ -63,7 +63,7 @@ test("only the owner can sign in and inspect Hermes Activity from a browser", as
   const html = await dashboard.text();
   assert.match(html, /<details>[\s\S]*2 successful runs[\s\S]*second-success\.zip[\s\S]*first-success\.zip[\s\S]*<\/details>/);
   assert.match(html, /Failed[\s\S]*failed-run\.zip/);
-  assert.match(html, /Material change[\s\S]*material-change\.zip/);
+  assert.match(html, /Succeeded · Material change<\/span>[\s\S]*?material-change\.zip/);
   assert.match(html, /datetime="2026-12-14T08:00:00.000Z"/);
   assert.match(html, /&lt;check&gt;/);
   assert.doesNotMatch(html, /<check>/);
