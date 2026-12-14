@@ -46,7 +46,7 @@ A script-based job can send the following JSON to `POST /api/activity` instead. 
 }
 ```
 
-Use the configured routine name and a stable run ID from the scheduler for each execution. Outcomes are `success` or `failure`. Set `materialChange` to `true` for a meaningful change that should appear on its own in Catch-up. The source can be a URL to the run or a readable run reference. An accepted record includes its UTC recording time. Retrying the same payload for a run returns the original record. A different payload with the same run ID returns HTTP 409.
+Use the configured routine name and a stable run ID for each execution. Prefer the scheduler’s per-run ID when available. Outcomes are `success` or `failure`. Set `materialChange` to `true` for a meaningful change that should appear on its own in Catch-up. The source can be a URL to the run or a readable run reference. An accepted record includes its UTC recording time. Retrying the same payload for a run returns the original record. A different payload with the same run ID returns HTTP 409.
 
 ### Hermes daily full backup on the Mac mini
 
@@ -69,6 +69,8 @@ finish_backup() {
 log_file=""
 trap finish_backup EXIT
 ```
+
+The backup script uses its archive basename without the extension as the run ID. Retrying the report reuses that ID. Running the backup again creates a separate archive and Activity.
 
 Keep the archive name `hermes-backup-$stamp.zip` and the existing nonempty-file check. Successful runs stay silent. The hook preserves the backup exit status and logs reporting errors to `backup-reporter.log` in the service directory. It does not queue failed submissions. To retry a verified outcome, run the following from the checkout with the original local archive timestamp and exit status (zero for success). Identical retries reuse the first recording time. A failure may have no archive.
 
@@ -131,7 +133,7 @@ env_http_headers = { "CF-Access-Client-Id" = "THROUGHLINE_CF_CLIENT_ID", "CF-Acc
 Cloudflare checks the service token headers. Throughline checks the separate reader bearer token. The configuration stores environment variable names. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 1. Open the remote MCP URL without credentials and confirm Access blocks the request.
-2. Run the selected Hermes job and confirm its existing Discord delivery reports a successful save to Throughline.
+2. For the silent daily backup, compare the latest archive name with the result of `list_activity`. For jobs that send Discord receipts, check the receipt too.
 3. Put the laptop on a phone hotspot. Start a fresh Codex chat and confirm it reports the same outcome, source, and recording time over the remote MCP connection.
 
 ## Verify

@@ -41,6 +41,6 @@ The job stays running and restarts if it exits. Look in `$state_dir/stdout.log` 
 
 ## Verify the live handoff
 
-1. Set up [one existing Hermes job](activity-handoff.md#record-a-hermes-run) against the loopback endpoint and verify its Discord receipt.
+1. Set up [one existing Hermes job](activity-handoff.md#record-a-hermes-run) against the loopback endpoint and verify its Activity. For the [silent daily backup](activity-handoff.md#hermes-daily-full-backup-on-the-mac-mini), match the archive name to the Activity source.
 2. Configure the [Cloudflare tunnel and Codex reader](activity-handoff.md#read-from-outside-the-home-network). Run the tunnel as a service on the mini so it also resumes after boot. [Cloudflare macOS service setup](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/macos/)
 3. Complete the phone-hotspot test from a fresh Codex chat, then verify that the configured Side-by-Side reader returns actual upcoming events.
