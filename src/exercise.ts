@@ -59,6 +59,10 @@ function weekOf(today: string) {
   };
 }
 
+function jsonInteger(total: bigint) {
+  return total <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(total) : total.toString();
+}
+
 export function createExerciseStore(database: DatabaseSync, now: () => Date, calendar: Calendar) {
   database.exec(`
     CREATE TABLE IF NOT EXISTS exercise_check_in (
@@ -85,14 +89,17 @@ export function createExerciseStore(database: DatabaseSync, now: () => Date, cal
     VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *
   `);
   const revisions = database.prepare("SELECT * FROM exercise_check_in WHERE checkInId = ? ORDER BY rowid DESC");
-  const latest = database.prepare("SELECT versionId FROM exercise_check_in WHERE checkInId = ? ORDER BY rowid DESC LIMIT 1");
-  const byDate = database.prepare(`
+  const currentVersions = `
     SELECT current.*
     FROM exercise_check_in current
-    WHERE current.date BETWEEN ? AND ? AND NOT EXISTS (
+    WHERE NOT EXISTS (
       SELECT 1 FROM exercise_check_in newer
       WHERE newer.checkInId = current.checkInId AND newer.supersedesVersionId = current.versionId
     )
+  `;
+  const latest = database.prepare(`${currentVersions} AND current.checkInId = ?`);
+  const byDate = database.prepare(`
+    ${currentVersions} AND current.date BETWEEN ? AND ?
     ORDER BY current.date DESC, current.rowid DESC
   `);
 
@@ -146,12 +153,22 @@ export function createExerciseStore(database: DatabaseSync, now: () => Date, cal
     progress({ startDate, endDate }: z.infer<typeof exerciseWindowInput>) {
       const window = startDate && endDate ? { startDate, endDate } : weekOf(calendar.date(now().getTime()));
       const checkIns = byDate.all(window.startDate, window.endDate) as CheckIn[];
-      const totals = { pushups: 0, situps: 0 };
+      const totals = { pushups: 0n, situps: 0n };
+      const reportedCheckIns = { pushups: 0, situps: 0 };
       for (const checkIn of checkIns) {
-        totals.pushups += checkIn.pushups ?? 0;
-        totals.situps += checkIn.situps ?? 0;
+        for (const exercise of ["pushups", "situps"] as const) {
+          const count = checkIn[exercise];
+          if (count === null) continue;
+          totals[exercise] += BigInt(count);
+          reportedCheckIns[exercise] += 1;
+        }
       }
-      return { window: { ...window, timeZone: calendar.timeZone }, totals, checkIns };
+      return {
+        window: { ...window, timeZone: calendar.timeZone },
+        totals: { pushups: jsonInteger(totals.pushups), situps: jsonInteger(totals.situps) },
+        reportedCheckIns,
+        checkIns,
+      };
     },
   };
 }

@@ -156,3 +156,27 @@ test("retrying a check-in after restart and local midnight preserves the origina
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("weekly totals preserve large integer sums and distinguish unreported counts from reported zero", async () => {
+  const service = await startThroughline(options);
+  try {
+    for (const entry of [
+      { pushups: Number.MAX_SAFE_INTEGER, source: "Large synthetic count" },
+      { pushups: 2, source: "Second synthetic count" },
+    ]) {
+      assert.equal((await request(service.url, "/api/exercises/check-ins", owner, "POST", entry)).status, 201);
+    }
+    let progress = await (await request(service.url, "/api/exercises", reader)).json();
+    assert.deepEqual(progress.totals, { pushups: "9007199254740993", situps: 0 });
+    assert.deepEqual(progress.reportedCheckIns, { pushups: 2, situps: 0 });
+
+    assert.equal((await request(service.url, "/api/exercises/check-ins", owner, "POST", {
+      situps: 0, source: "Owner explicitly reported zero",
+    })).status, 201);
+    progress = await (await request(service.url, "/api/exercises", reader)).json();
+    assert.equal(progress.totals.situps, 0);
+    assert.equal(progress.reportedCheckIns.situps, 1);
+  } finally {
+    await service.close();
+  }
+});

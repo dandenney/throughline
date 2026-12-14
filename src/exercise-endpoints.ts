@@ -74,7 +74,7 @@ export function createExerciseEndpoints(exercises: ExerciseStore) {
 
     register(mcp: McpServer, isOwner: boolean) {
       mcp.registerTool("get_exercise_progress", {
-        description: "Read separate pushup and situp totals with sourced check-ins. Omit both dates for this Monday–Sunday week in the owner's time zone, or give an inclusive date range. A null count was unreported.",
+        description: "Read separate pushup and situp totals with sourced check-ins. Omit both dates for this Monday–Sunday week in the owner's time zone, or give an inclusive date range. If reportedCheckIns is zero for an exercise, say no count was recorded for it.",
         inputSchema: exerciseWindowInput,
         annotations: { readOnlyHint: true, openWorldHint: false },
       }, (input) => toolResult(exercises.progress(input)));
