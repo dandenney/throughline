@@ -5,6 +5,8 @@ import { itemId } from "./recap.ts";
 import { DAY_MS } from "./calendar.ts";
 import type { Calendar, TimeWindow } from "./calendar.ts";
 
+export const devinRoutine = "devin-task-outcome";
+
 export const routineName = z.string().trim().min(1).max(100);
 
 export const activityRunId = z.string().trim().min(1).max(200);
@@ -19,18 +21,31 @@ export const newActivity = z.strictObject({
   source: z.string().trim().min(1).max(1000),
 });
 
-type NewActivity = z.infer<typeof newActivity>;
-type ActivityRow = Omit<NewActivity, "materialChange" | "itemId"> & {
+export const devinOutcomeInput = newActivity.pick({ runId: true, itemId: true, summary: true }).extend({
+  outcome: z.enum(["succeeded", "blocked"]),
+  source: z.string().trim().max(1000).refine((source) => {
+    const url = URL.parse(source);
+    if (!url || url.protocol !== "https:" || url.username || url.password) return false;
+    return (url.host === "app.devin.ai" && /^\/sessions\/[^/]+\/?$/.test(url.pathname))
+      || (url.host === "github.com" && /^\/[^/]+\/[^/]+\/pull\/\d+\/?$/.test(url.pathname));
+  }, "Provide a Devin session or GitHub pull request URL."),
+  nextAction: z.string().trim().min(1).max(1000).optional(),
+}).refine(({ outcome, nextAction }) => outcome === "succeeded" || nextAction !== undefined, {
+  message: "Provide a next action for a blocked task.",
+});
+
+type NewActivity = z.infer<typeof newActivity> & { nextAction?: string };
+type ActivityRow = Omit<NewActivity, "materialChange" | "itemId" | "nextAction"> & {
   materialChange: number; recordedAt: string; capturedItemId: string | null;
-  attachedItemId: string | null; matchedItemId: string | null;
+  nextAction: string | null; attachedItemId: string | null; matchedItemId: string | null;
 };
 
 export function isRoutineSuccess(run: { outcome: string; materialChange?: boolean }) {
   return run.outcome === "success" && !run.materialChange;
 }
 
-function readActivity({ materialChange, capturedItemId, attachedItemId, matchedItemId, ...row }: ActivityRow, project = matchedItemId) {
-  return { ...row, ...(materialChange ? { materialChange: true as const } : {}), ...(project ? { itemId: project } : {}) };
+function readActivity({ materialChange, capturedItemId, attachedItemId, matchedItemId, nextAction, ...row }: ActivityRow, project = matchedItemId) {
+  return { ...row, ...(materialChange ? { materialChange: true as const } : {}), ...(project ? { itemId: project } : {}), ...(nextAction ? { nextAction } : {}) };
 }
 
 export function createActivityStore(database: DatabaseSync, now: () => Date, calendar: Calendar) {
@@ -44,6 +59,7 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
       recordedAt TEXT NOT NULL,
       materialChange INTEGER NOT NULL DEFAULT 0 CHECK (materialChange IN (0, 1)),
       capturedItemId TEXT,
+      nextAction TEXT,
       attachedItemId TEXT REFERENCES overview_item (itemId),
       PRIMARY KEY (routine, runId)
     ) STRICT;
@@ -55,6 +71,7 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
   }
   for (const [column, definition] of [
     ["capturedItemId", "TEXT"],
+    ["nextAction", "TEXT"],
     ["attachedItemId", "TEXT REFERENCES overview_item (itemId)"],
   ]) {
     if (!columns.some(({ name }) => name === column)) {
@@ -69,8 +86,8 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
   const projectMatch = `(SELECT itemId FROM overview_item
     WHERE itemId = coalesce(activity.attachedItemId, activity.capturedItemId) AND kind = 'project') AS matchedItemId`;
   const insert = database.prepare(`
-    INSERT INTO activity (routine, runId, outcome, summary, source, recordedAt, materialChange, capturedItemId)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO activity (routine, runId, outcome, summary, source, recordedAt, materialChange, capturedItemId, nextAction)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (routine, runId) DO NOTHING
     RETURNING *, ${projectMatch}
   `);
@@ -81,7 +98,7 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
   `);
 
   const related = database.prepare(`
-    SELECT *, ${projectMatch} FROM activity WHERE routine = ? AND coalesce(attachedItemId, capturedItemId) = ?
+    SELECT *, ${projectMatch} FROM activity WHERE routine IN (?, ?) AND coalesce(attachedItemId, capturedItemId) = ?
     ORDER BY recordedAt DESC, rowid DESC LIMIT 20
   `);
   const attach = database.prepare(`
@@ -102,13 +119,13 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
       return attach.run(project, routine, runId, project, project).changes === 1;
     },
     related(routine: string, project: string) {
-      return (related.all(routine, project) as ActivityRow[]).map((row) => readActivity(row));
+      return (related.all(routine, devinRoutine, project) as ActivityRow[]).map((row) => readActivity(row));
     },
     record({ materialChange = false, ...entry }: NewActivity) {
       const { routine, runId, outcome, summary, source } = entry;
       const project = entry.itemId ?? null;
       const row = insert.get(
-        routine, runId, outcome, summary, source, now().toISOString(), Number(materialChange), project,
+        routine, runId, outcome, summary, source, now().toISOString(), Number(materialChange), project, entry.nextAction ?? null,
       ) as ActivityRow | undefined;
       if (row) return { status: "created" as const, activity: readActivity(row) };
 

@@ -475,3 +475,54 @@ test("the dashboard corrects a Recap and keeps the previous value and its proven
     await chat.close();
   }
 });
+
+test("a scoped Devin identity records linked and unmatched task outcomes in the owner dashboard", async (t) => {
+  const devinWriter = "test-devin-writer-credential-000000";
+  const service = await startThroughline({
+    dbPath: ":memory:", port: 0, writer, reader, owner, devinWriter, routine: "hermes-daily-backup",
+  });
+  const client = new Client({ name: "devin-task", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await service.close();
+  });
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+    requestInit: { headers: { authorization: `Bearer ${devinWriter}` } },
+  }));
+  assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ["record_devin_outcome"]);
+
+  const browser = (path: string, init: RequestInit) => fetch(new URL(path, service.url), { ...init, redirect: "manual" });
+  assert.equal((await browser("/api/overview", {
+    method: "PUT", headers: { authorization: `Bearer ${owner}` },
+    body: JSON.stringify({ itemId: "site", title: "Site", kind: "project", tracked: true, source: "Owner" }),
+  })).status, 200);
+  const capture = {
+    runId: "session-1", outcome: "blocked", itemId: "site", summary: "Waiting on configuration.",
+    nextAction: "Add the deploy configuration.", source: "https://app.devin.ai/sessions/session-1",
+  };
+  const record = (args: typeof capture) => client.callTool({ name: "record_devin_outcome", arguments: args });
+  assert.equal((await record({ ...capture, nextAction: "" })).isError, true);
+  assert.equal((await record({ ...capture, source: "https://example.com" })).isError, true);
+  const first = await record(capture);
+  assert.equal(first.isError, undefined);
+  assert.deepEqual((await record(capture)).structuredContent, first.structuredContent);
+  assert.equal((await record({ ...capture, summary: "Conflicting history" })).isError, true);
+  assert.equal((await record({ ...capture, runId: "session-2", outcome: "succeeded", itemId: "missing", summary: "Shipped the draft." })).isError, undefined);
+  const signIn = await browser("/dashboard/sign-in", {
+    method: "POST", headers: { origin: service.url.origin }, body: new URLSearchParams({ token: owner }),
+  });
+  const cookie = signIn.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const html = await (await browser("/dashboard", { headers: { cookie } })).text();
+  assert.match(html, /Related Activity[\s\S]*?Waiting on configuration\./);
+  assert.match(html, /<dt>Devin<\/dt>[\s\S]*?<dt>Harness<\/dt><dd>Devin<\/dd>/);
+  assert.match(html, /<dt>Next action<\/dt><dd>Add the deploy configuration\.<\/dd>/);
+  assert.match(html, /href="https:\/\/app\.devin\.ai\/sessions\/session-1"/);
+  assert.match(html, /Shipped the draft\.[\s\S]*?<dt>Project<\/dt><dd>Unmatched<\/dd>/);
+  const attached = await browser("/dashboard/projects", {
+    method: "POST", headers: { origin: service.url.origin, cookie },
+    body: new URLSearchParams({ action: "attach", harness: "devin", runId: "session-2", itemId: "site" }),
+  });
+  assert.equal(attached.status, 303);
+  const withAttachment = await (await browser("/dashboard", { headers: { cookie } })).text();
+  assert.match(withAttachment, /Related Activity[\s\S]*?Shipped the draft\.[\s\S]*?<\/details>/);
+});

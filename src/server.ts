@@ -13,14 +13,14 @@ import { withWriteTransaction } from "./database.ts";
 import { createExerciseStore } from "./exercise.ts";
 import { createExerciseEndpoints, exercisePaths } from "./exercise-endpoints.ts";
 import { readBody, rejectMethod, send, toolError, toolResult } from "./protocol.ts";
-import { createActivityStore, newActivity, routineName } from "./activity.ts";
+import { createActivityStore, devinOutcomeInput, devinRoutine, newActivity, routineName } from "./activity.ts";
 import { ADOPTION_ERRORS, commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { CORRECTION_ERRORS, captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput, scopedRecapInput } from "./recap.ts";
 
 import { upcomingEvents } from "./side-by-side.ts";
 import type { SideBySideSource } from "./side-by-side.ts";
 
-type Role = "writer" | "reader" | "owner" | "proposer" | "codex-recap";
+type Role = "writer" | "reader" | "owner" | "proposer" | "codex-recap" | "devin-outcome";
 
 type Options = {
   dbPath: string;
@@ -29,6 +29,7 @@ type Options = {
   owner?: string;
   proposalWriter?: { token: string; itemId: string };
   codexRecapWriter?: { token: string; itemId: string };
+  devinWriter?: string;
   routine: string;
   port: number;
   timeZone?: string;
@@ -62,6 +63,7 @@ export async function startThroughline(options: Options) {
     { role: "writer", token: options.writer },
     { role: "reader", token: options.reader },
     ...(options.owner === undefined ? [] : [{ role: "owner" as const, token: options.owner }]),
+    ...(options.devinWriter === undefined ? [] : [{ role: "devin-outcome" as const, token: options.devinWriter }]),
     ...(options.codexRecapWriter === undefined ? [] : [{ role: "codex-recap" as const, token: options.codexRecapWriter.token }]),
     ...(options.proposalWriter === undefined ? [] : [{ role: "proposer" as const, token: options.proposalWriter.token }]),
   ];
@@ -74,6 +76,7 @@ export async function startThroughline(options: Options) {
     throw new Error("Configure a distinct token for each role.");
   }
   const routine = routineName.parse(options.routine);
+  if (routine === devinRoutine) throw new Error("Choose a routine distinct from the reserved Devin outcome stream.");
   const proposalItemId = options.proposalWriter && itemId.parse(options.proposalWriter.itemId);
   const codexItemId = options.codexRecapWriter && itemId.parse(options.codexRecapWriter.itemId);
   const credentials = tokens.map(({ role, token }) => ({ role, digest: hash(token) }));
@@ -300,6 +303,16 @@ export async function startThroughline(options: Options) {
             return toolError(RUN_CONFLICT);
           }
           return toolResult({ activity: result.activity });
+        });
+      } else if (role === "devin-outcome") {
+        mcp.registerTool("record_devin_outcome", {
+          description: "Record a real Devin task outcome at handoff using its session or pull request URL. Reuse the run ID for retries. Include a next action if blocked.",
+          inputSchema: devinOutcomeInput,
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, ({ outcome, ...input }) => {
+          const result = activity.record({ ...input, routine: devinRoutine, outcome: outcome === "blocked" ? "failure" : "success" });
+          if (result.status === "conflict") return toolError(RUN_CONFLICT);
+          return toolResult({ activity: { ...result.activity, outcome, harness: "Devin" } });
         });
       } else if (role === "proposer" && proposalItemId) {
         mcp.registerTool("save_proposal", {

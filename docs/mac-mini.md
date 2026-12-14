@@ -68,3 +68,18 @@ project and Codex attribution. Reuse the capture ID when retrying. Open the
 project and the Codex entry under Harnesses in the owner dashboard to verify
 the capture. In a fresh chat, use the reader credential and `get_recap` with
 the project ID to resume.
+
+## Capture a Devin task outcome
+
+Set `THROUGHLINE_DEVIN_TOKEN` to a distinct random base64url token of at least
+32 characters, then restart Throughline. Store the token in the capture
+client's credential environment and use an MCP endpoint that forwards the
+scoped bearer credential. The MacBook reader relay authenticates a separate
+reader credential and cannot submit Devin outcomes.
+
+Call `record_devin_outcome` on task handoff. Supply the session's stable
+`runId`, an outcome of `succeeded` or `blocked`, a short summary, and the
+HTTPS Devin session or pull request URL. Include `nextAction` when blocked
+and `itemId` when a Throughline project is known. Reuse the run ID when
+retrying the same handoff. The owner dashboard shows the capture under
+Harnesses → Devin and in the linked project's Related Activity.
