@@ -1,0 +1,46 @@
+# Run Throughline on the Mac mini
+
+Run Throughline as a macOS LaunchDaemon so it can start before login. The service runs as the non-root macOS account that prepares its configuration. Keep the checkout and the Node binary at paths that account can reach after a restart. [Apple launchd documentation](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+
+## Prepare the local service
+
+On the mini, check out the Throughline branch you want to run and install the production dependencies using Node 24 or later. Run these commands from that checkout as the account that will run the service.
+
+```sh
+npm ci --omit=dev
+state_dir="$HOME/Library/Application Support/Throughline"
+umask 077
+mkdir -p "$state_dir"
+chmod 700 "$state_dir"
+touch "$state_dir/service.env"
+chmod 600 "$state_dir/service.env"
+```
+
+Fill in `service.env` on the mini. Use separate random values for the writer, reader, and optional owner tokens. Set `THROUGHLINE_ROUTINE` to the job's routine name and `THROUGHLINE_TIME_ZONE` to your local time zone, such as `America/Chicago`. See the [service settings](activity-handoff.md#run-throughline) and the [Side-by-Side connection settings](side-by-side.md#configure-throughline).
+
+The daemon runs with the state directory as its working directory. The default SQLite file and service logs stay in that directory, and the plist contains only the path to the secret file. If you already have a Throughline database you want to use, set `THROUGHLINE_DB_PATH` to its absolute path.
+
+## Install and start the daemon
+
+Render and lint the plist from your usual user account. Pass a stable absolute path to Node, such as the Homebrew symlink, so the service can find it after an upgrade.
+
+```sh
+node scripts/render-macos-service.mjs "$state_dir" "$(command -v node)" > "$state_dir/com.throughline.server.plist"
+plutil -lint "$state_dir/com.throughline.server.plist"
+```
+
+Install the linted file and start the service from an administrator session:
+
+```sh
+sudo install -m 0644 -o root -g wheel "$state_dir/com.throughline.server.plist" /Library/LaunchDaemons/com.throughline.server.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.throughline.server.plist
+sudo launchctl print system/com.throughline.server
+```
+
+The job stays running and restarts if it exits. Look in `$state_dir/stdout.log` for the loopback listening address and `$state_dir/stderr.log` for startup errors. To restart after changing code or `service.env`, use `sudo launchctl kickstart -k system/com.throughline.server`. To stop it for maintenance, use `sudo launchctl bootout system/com.throughline.server`; bootstrap it again to resume.
+
+## Verify the live handoff
+
+1. Set up [one existing Hermes job](activity-handoff.md#record-a-hermes-run) against the loopback endpoint and verify its Discord receipt.
+2. Configure the [Cloudflare tunnel and Codex reader](activity-handoff.md#read-from-outside-the-home-network). Run the tunnel as a service on the mini so it also resumes after boot. [Cloudflare macOS service setup](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/as-a-service/macos/)
+3. Complete the phone-hotspot test from a fresh Codex chat, then verify that the configured Side-by-Side reader returns actual upcoming events.
