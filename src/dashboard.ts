@@ -109,6 +109,7 @@ function sourceReference(source: string) {
 
 function recapContent(recap: Recap, time: (iso: string) => string) {
   return `<dl class="recap">
+    ${recap.harness ? `<dt>Harness</dt><dd>${escape(recap.harness)}</dd>` : ""}
     <dt>Status</dt><dd>${escape(recap.currentState)}</dd>
     <dt>Next step</dt><dd>${escape(recap.nextStep)}</dd>
     <dt>Recorded</dt><dd>${time(recap.recordedAt)}</dd>
@@ -504,6 +505,7 @@ function dashboardPage(
 ) {
   const time = timeRenderer(timeZone);
   const projects = recaps.projects();
+  const codexUpdates = recaps.codexUpdates();
   const activity = store.list(routine).activity;
   const successes = activity.filter(isRoutineSuccess);
   const projectsById = new Map(projects.map((project) => [project.itemId, project]));
@@ -567,7 +569,10 @@ function dashboardPage(
       <dl class="panel harnesses">
         <div><dt>Hermes</dt><dd>${activity.length ? time(activity[0].recordedAt) : "No updates yet"}</dd></div>
         <div><dt>Devin</dt><dd>No updates yet</dd></div>
-        <div><dt>Codex</dt><dd>No updates yet</dd></div>
+        <div><dt>Codex</dt><dd>${codexUpdates.length ? `<ul class="feed">${codexUpdates.map((recap) => `
+          <li class="run"><details><summary>${escape(projectsById.get(recap.itemId)?.title ?? recap.itemId)} · ${time(recap.recordedAt)}</summary>
+            ${recapContent(recap, time)}
+          </details></li>`).join("")}</ul>` : "No updates yet"}</dd></div>
         <div><dt>Claude</dt><dd>No updates yet</dd></div>
       </dl>
     </section>

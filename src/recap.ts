@@ -32,6 +32,7 @@ export const recapInput = recapState.extend({
   newItem: z.strictObject({ title: itemTitle, kind: itemKind }).optional(),
   source: memorySource,
 });
+export const scopedRecapInput = recapInput.omit({ itemId: true, newItem: true });
 export const correctionInput = z.strictObject({
   itemId,
   captureId,
@@ -52,12 +53,12 @@ export const CORRECTION_ERRORS = {
 type OverviewInput = z.infer<typeof overviewItemInput>;
 type RecapInput = z.infer<typeof recapInput>;
 type CorrectionInput = z.infer<typeof correctionInput>;
-type RecapEntry = Omit<RecapInput, "newItem">;
+type RecapEntry = Omit<RecapInput, "newItem"> & { harness?: "Codex" };
 type OverviewRow = Omit<OverviewInput, "tracked"> & { tracked: number; recordedAt: string };
-type RecapRow = Omit<RecapEntry, "unresolved"> & { unresolved: string; recordedAt: string };
+type RecapRow = Omit<RecapEntry, "unresolved" | "harness"> & { unresolved: string; recordedAt: string; harness: "Codex" | null };
 
-function decodeRecap(row: RecapRow) {
-  return { ...row, unresolved: JSON.parse(row.unresolved) as string[] };
+function decodeRecap({ harness, ...row }: RecapRow) {
+  return { ...row, unresolved: JSON.parse(row.unresolved) as string[], ...(harness && { harness }) };
 }
 
 export function createRecapStore(database: DatabaseSync, now: () => Date) {
@@ -126,6 +127,10 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
     ) STRICT;
   `);
 
+  if (!database.prepare("PRAGMA table_info(recap)").all().some(({ name }) => name === "harness")) {
+    database.exec("ALTER TABLE recap ADD COLUMN harness TEXT CHECK (harness = 'Codex')");
+  }
+
   const setItem = database.prepare(`
     INSERT INTO overview_item (itemId, title, kind, tracked, source, recordedAt)
     VALUES (?, ?, ?, ?, ?, ?)
@@ -155,8 +160,8 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
     ON CONFLICT (itemId) DO NOTHING
   `);
   const insert = database.prepare(`
-    INSERT INTO recap (itemId, captureId, currentState, unresolved, nextStep, source, recordedAt)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO recap (itemId, captureId, currentState, unresolved, nextStep, source, recordedAt, harness)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (itemId, captureId) DO NOTHING
     RETURNING *
   `);
@@ -164,6 +169,7 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
 
   const findCorrection = database.prepare("SELECT supersedesCaptureId FROM recap_correction WHERE itemId = ? AND captureId = ?");
   const insertCorrection = database.prepare("INSERT INTO recap_correction (itemId, captureId, supersedesCaptureId) VALUES (?, ?, ?)");
+  const codexUpdates = database.prepare("SELECT * FROM recap WHERE harness = 'Codex' ORDER BY rowid DESC LIMIT 10");
   const changedRecaps = database.prepare("SELECT * FROM recap WHERE recordedAt >= ? AND recordedAt < ?");
   const changedOverview = database.prepare("SELECT * FROM overview_item_change WHERE recordedAt >= ? AND recordedAt < ? ORDER BY rowid DESC");
   const history = database.prepare(`
@@ -189,7 +195,7 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
   function persistRecap(entry: RecapEntry) {
     const { itemId, captureId, currentState, unresolved, nextStep, source } = entry;
     const row = insert.get(
-      itemId, captureId, currentState, JSON.stringify(unresolved), nextStep, source, now().toISOString(),
+      itemId, captureId, currentState, JSON.stringify(unresolved), nextStep, source, now().toISOString(), entry.harness ?? null,
     ) as RecapRow | undefined;
     if (row) return { status: "created" as const, recap: readRecap(row) };
 
@@ -198,10 +204,12 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
     return { status: "replayed" as const, recap: { ...saved, recordedAt } };
   }
 
+  function isProject(id: string) {
+    return (findItem.get(id) as OverviewRow | undefined)?.kind === "project";
+  }
+
   return {
-    isProject(id: string) {
-      return (findItem.get(id) as OverviewRow | undefined)?.kind === "project";
-    },
+    isProject,
     projects() {
       return (projects.all() as OverviewRow[]).map((row) => ({
         ...row, tracked: Boolean(row.tracked), recap: getRecap(row.itemId),
@@ -234,6 +242,15 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
         ...row, tracked: Boolean(row.tracked), recap: getRecap(row.itemId),
       }));
       return { items };
+    },
+    codexUpdates() {
+      return (codexUpdates.all() as RecapRow[]).map(readRecap);
+    },
+    saveCodexRecap(entry: Omit<RecapEntry, "harness">) {
+      if (!isProject(entry.itemId)) {
+        return { status: "unknown-item" as const };
+      }
+      return persistRecap({ ...entry, harness: "Codex" });
     },
     saveRecap({ newItem, ...entry }: RecapInput) {
       if (findItem.get(entry.itemId)) return persistRecap(entry);

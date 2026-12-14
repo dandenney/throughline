@@ -179,3 +179,35 @@ test("an owner can seed a full-length manual Recap without adding it to the over
     await service.close();
   }
 });
+
+test("a project-scoped Codex grant saves attributed Recaps for a fresh chat", async () => {
+  const token = "test-codex-credential-0000000000000";
+  const grant = { token, itemId: project.itemId };
+  const service = await startThroughline({ ...options, codexRecapWriter: grant });
+  const codex = new Client({ name: "codex", version: "0.1.0" });
+  const fresh = new Client({ name: "fresh-reader", version: "0.1.0" });
+  const connect = (client: Client, credential: string) => client.connect(new StreamableHTTPClientTransport(
+    new URL("/mcp", service.url),
+    { requestInit: { headers: { authorization: `Bearer ${credential}` } } },
+  ));
+  try {
+    assert.equal((await request(service.url, "/api/overview", owner, "PUT", project)).status, 200);
+    await connect(codex, token);
+    assert.deepEqual((await codex.listTools()).tools.map(({ name }) => name), ["save_recap"]);
+    const { itemId, ...capture } = recap;
+    for (const extra of [{ itemId: "another-project" }, { harness: "Claude" }, { newItem: { title: "Other", kind: "project" } }]) {
+      assert.equal((await codex.callTool({ name: "save_recap", arguments: { ...capture, ...extra } })).isError, true);
+    }
+    const saved = await codex.callTool({ name: "save_recap", arguments: capture });
+    assert.equal(saved.isError, undefined);
+    assert.deepEqual((await codex.callTool({ name: "save_recap", arguments: capture })).structuredContent, saved.structuredContent);
+    await connect(fresh, reader);
+    const resume = await fresh.callTool({ name: "get_recap", arguments: { itemId } });
+    assert.deepEqual(resume.structuredContent, saved.structuredContent);
+    assert.equal((resume.structuredContent as { recap: { harness: string } }).recap.harness, "Codex");
+    assert.equal((await request(service.url, "/api/recaps", token, "POST", recap)).status, 403);
+  } finally {
+    await Promise.all([codex.close(), fresh.close()]);
+    await service.close();
+  }
+});

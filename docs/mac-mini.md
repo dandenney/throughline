@@ -52,3 +52,19 @@ Set a distinct `THROUGHLINE_OWNER_TOKEN` in `service.env` and restart Throughlin
 For phone or remote use, route the dashboard through your private HTTPS ingress. Configure `THROUGHLINE_DASHBOARD_ORIGIN` to the full browser origin, such as `https://throughline.example.com` without a trailing slash. Forward `/dashboard` and its subpaths to the loopback service, preserving the browser's Host header. After configuring the origin, use that HTTPS URL on both desktop and phone. The dashboard sets Secure session cookies in this mode. If your MCP ingress uses service-token-only access, use a browser-accessible private route for the owner dashboard. Keep the existing MCP and Hermes endpoints available for their authorized clients.
 
 Verify the newest recorded Hermes backup against the archive named in its source. Confirm the dashboard opens from desktop and phone, then use the existing live handoff check for the fresh Codex reader.
+
+## Grant a project-scoped Codex Recap capture
+
+Set `THROUGHLINE_CODEX_RECAP_ITEM` to the ID of an existing project and
+`THROUGHLINE_CODEX_RECAP_TOKEN` to a distinct random base64url token of at least
+32 characters, then restart Throughline. Keep the token in the harness's
+credential environment. Use the server's `/mcp` endpoint over an ingress that
+forwards the scoped credential. The MacBook reader relay uses its separate
+reader credential.
+
+The scoped identity exposes `save_recap` with fields for the capture ID,
+current state, unresolved work, next step, and source. Throughline supplies the
+project and Codex attribution. Reuse the capture ID when retrying. Open the
+project and the Codex entry under Harnesses in the owner dashboard to verify
+the capture. In a fresh chat, use the reader credential and `get_recap` with
+the project ID to resume.
