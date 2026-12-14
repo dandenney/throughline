@@ -13,6 +13,9 @@ import { createActivityStore, newActivity, routineName } from "./activity.ts";
 import { commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
 
+import { upcomingEvents } from "./side-by-side.ts";
+import type { SideBySideSource } from "./side-by-side.ts";
+
 type Role = "writer" | "reader" | "owner" | "proposer";
 
 type Options = {
@@ -25,6 +28,7 @@ type Options = {
   port: number;
   timeZone?: string;
   now?: () => Date;
+  sideBySide?: SideBySideSource;
 };
 
 const MAX_BODY_BYTES = 24 * 1024;
@@ -143,6 +147,12 @@ export async function startThroughline(options: Options) {
       throw error;
     }
   })();
+
+  async function upcomingView() {
+    const today = calendar.date(now().getTime());
+    const sideBySide = await upcomingEvents(options.sideBySide, today);
+    return { today, timeZone: calendar.timeZone, sideBySide, recentActivity: activity.list(routine).activity };
+  }
 
   async function handleRecaps(request: IncomingMessage, response: ServerResponse, url: URL, isOwner: boolean) {
     const handlers = url.pathname === "/api/overview"
@@ -267,7 +277,7 @@ export async function startThroughline(options: Options) {
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://localhost");
-    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/mcp"].includes(url.pathname)) {
+    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/api/upcoming", "/mcp"].includes(url.pathname)) {
       send(response, 404, { error: "Unknown endpoint." });
       return;
     }
@@ -316,6 +326,10 @@ export async function startThroughline(options: Options) {
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (input) => saveProposalTool({ ...input, itemId: proposalItemId }));
       } else if (canReadMemory(role)) {
+        mcp.registerTool("get_upcoming", {
+          description: "Show upcoming and ongoing Side-by-Side plans alongside recent Throughline Activity. Include event dates, planning statuses, and sources. An unavailable source means the upcoming schedule could not be checked.",
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }, async () => toolResult(await upcomingView()));
         mcp.registerTool("catch_up", {
           description: "Use once when the user explicitly asks for a Throughline catch-up or what changed since they last checked. Report the date window and results returned by this tool. Leave requestId blank for a new Catch-up. Pass a previous requestId only to retrieve that exact report.",
           inputSchema: { requestId: catchUpInput.shape.requestId.optional() },
@@ -396,6 +410,12 @@ export async function startThroughline(options: Options) {
         await mcp.close();
       }
       return;
+    }
+
+    if (url.pathname === "/api/upcoming") {
+      if (request.method !== "GET") return rejectMethod(response, "GET");
+      if (!canReadMemory(role)) return send(response, 403, { error: "A reader or owner credential is required." });
+      return send(response, 200, await upcomingView());
     }
 
     if (url.pathname === "/api/catch-ups") {

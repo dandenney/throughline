@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { startThroughline } from "../src/server.ts";
+
+const writer = "upcoming-writer-token-0000000000000";
+const reader = "upcoming-reader-token-0000000000000";
+const options = {
+  dbPath: ":memory:", writer, reader, routine: "daily-update", port: 0,
+  now: () => new Date("2026-12-14T03:00:00.000Z"), timeZone: "America/Chicago",
+};
+const upcomingUrl = "https://side-by-side.example.com/upcoming";
+const fixtures = [
+  {
+    id: "possible-round", title: "Possible golf round", startDate: "2026-12-20",
+    endDate: "2026-12-20", status: "maybe", url: null,
+  },
+  {
+    id: "art-fair", title: "Winter art fair", startDate: "2026-12-12",
+    endDate: "2026-12-13", status: "tickets", url: "https://events.example.com/winter-art-fair",
+  },
+  {
+    id: "old-event", title: "Past event", startDate: "2026-12-11",
+    endDate: "2026-12-12", status: "definitely", url: null,
+  },
+  {
+    id: "breakfast", title: "Breakfast with friends", startDate: "2026-12-14",
+    endDate: "2026-12-14", status: "definitely", url: "javascript:alert(1)",
+  },
+];
+
+function request(url: URL, token: string, method = "GET", path = "/api/upcoming", body?: unknown) {
+  return fetch(new URL(path, url), {
+    method,
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+}
+
+test("an authorized reader gets ongoing and future plans alongside recent Activity", async () => {
+  const service = await startThroughline({
+    ...options,
+    sideBySide: { upcomingUrl, async readUpcoming(today: string) {
+      assert.equal(today, "2026-12-13");
+      return fixtures;
+    } },
+  });
+  try {
+    const response = await request(service.url, writer, "POST", "/api/activity", {
+      routine: "daily-update", runId: "1", outcome: "success", source: "Hermes test run", summary: "Daily update complete",
+    });
+    assert.equal(response.status, 201);
+    const recent = await response.json();
+    assert.equal((await request(service.url, writer)).status, 403);
+    assert.equal((await request(service.url, "unauthorized")).status, 401);
+    assert.equal((await request(service.url, reader, "POST")).status, 405);
+    const allowed = await request(service.url, reader);
+    assert.equal(allowed.status, 200);
+    assert.deepEqual(await allowed.json(), {
+      today: "2026-12-13",
+      timeZone: "America/Chicago",
+      sideBySide: {
+        status: "available",
+        events: [
+          {
+            id: "art-fair", title: "Winter art fair", startDate: "2026-12-12", endDate: "2026-12-13",
+            status: "tickets", source: { name: "Side-by-Side", url: "https://events.example.com/winter-art-fair" },
+          },
+          {
+            id: "breakfast", title: "Breakfast with friends", startDate: "2026-12-14", endDate: "2026-12-14",
+            status: "definitely", source: { name: "Side-by-Side", url: upcomingUrl },
+          },
+          {
+            id: "possible-round", title: "Possible golf round", startDate: "2026-12-20", endDate: "2026-12-20",
+            status: "maybe", source: { name: "Side-by-Side", url: upcomingUrl },
+          },
+        ],
+      },
+      recentActivity: [recent],
+    });
+  } finally {
+    await service.close();
+  }
+});
+
+test("a fresh chat can distinguish an empty upcoming list from an unavailable source", async () => {
+  let available = true;
+  let requests = 0;
+  const service = await startThroughline({
+    ...options,
+    sideBySide: {
+      upcomingUrl,
+      async readUpcoming() {
+        requests += 1;
+        if (!available) throw new Error("private fixture connection details");
+        return [];
+      },
+    },
+  });
+  const fresh = new Client({ name: "fresh-reader", version: "0.1.0" });
+  try {
+    await fresh.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const empty = await fresh.callTool({ name: "get_upcoming", arguments: {} });
+    assert.deepEqual(empty.structuredContent, {
+      today: "2026-12-13", timeZone: "America/Chicago",
+      sideBySide: { status: "available", events: [] }, recentActivity: [],
+    });
+    await request(service.url, writer, "POST", "/api/activity", {
+      routine: "daily-update", runId: "2", outcome: "success", source: "Hermes test run", summary: "Daily update complete",
+    });
+    available = false;
+    const outage = await fresh.callTool({ name: "get_upcoming", arguments: {} });
+    assert.match(JSON.stringify(outage.structuredContent), /Hermes test run/);
+    assert.match(JSON.stringify(outage.structuredContent), /source-error/);
+    assert.doesNotMatch(JSON.stringify(outage), /private fixture/);
+    assert.equal(requests, 2);
+    const api = await request(service.url, reader);
+    assert.deepEqual(await api.json(), outage.structuredContent);
+  } finally {
+    await fresh.close();
+    await service.close();
+  }
+});
+
+test("an unconfigured Side-by-Side connection reports unavailable", async () => {
+  const service = await startThroughline(options);
+  try {
+    const response = await request(service.url, reader);
+    assert.deepEqual((await response.json()).sideBySide, {
+      status: "unavailable", reason: "not-configured",
+    });
+  } finally {
+    await service.close();
+  }
+});
