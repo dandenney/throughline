@@ -58,7 +58,7 @@ Open a fresh chat and ask, “What was the most recent outcome in Throughline? I
 
 Configure the owner token to enable Recap writes. In a trusted owner chat, connect the same MCP URL using `THROUGHLINE_OWNER_TOKEN` as the bearer-token environment variable. Use the reader token for chats that only need to retrieve memory.
 
-Ask the owner chat to add a project, routine, or possibility to the overview. Then give it the current state, unresolved work, where to resume, and a shareable source. The source can be a link you choose to share or a readable reference such as “owner's manual recap.” Throughline saves the reference without fetching it. The chat can use `set_overview_item` and `save_recap` to make those writes.
+Give the owner chat the item, current state, unresolved work, where to resume, and a shareable source. The source can be a link you choose to share or a readable reference such as “owner's manual recap.” Throughline saves the supplied reference as text. A new item stays out of the overview until you ask to track it. The chat uses `save_recap` to save the Recap and `set_overview_item` to manage what appears in the overview.
 
 In a fresh reader chat, ask “What’s in the air?” or “Where should I pick up on this project?” The `get_overview` and `get_recap` tools include sources and recording times. Ask the owner chat to put an item away to remove it from the overview while keeping its saved Recaps.
 

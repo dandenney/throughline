@@ -156,3 +156,26 @@ test("replaying an earlier capture does not make it the current Recap", async ()
     await service.close();
   }
 });
+
+test("an owner can seed a full-length manual Recap without adding it to the overview", async () => {
+  const service = await startThroughline(options);
+  try {
+    const standalone = {
+      ...recap,
+      newItem: { title: project.title, kind: project.kind },
+      currentState: "界".repeat(4000),
+      unresolved: Array.from({ length: 12 }, () => "未".repeat(500)),
+      nextStep: "週".repeat(1000),
+    };
+    const saved = await request(service.url, "/api/recaps", owner, "POST", standalone);
+    assert.equal(saved.status, 201);
+    const { newItem, ...recapData } = standalone;
+    const receipt = await saved.json();
+    assert.deepEqual(receipt, { ...recapData, recordedAt: receipt.recordedAt });
+    const latest = await request(service.url, "/api/recaps?itemId=reading-room", reader);
+    assert.deepEqual(await latest.json(), receipt);
+    assert.deepEqual(await (await request(service.url, "/api/overview", reader)).json(), { items: [] });
+  } finally {
+    await service.close();
+  }
+});
