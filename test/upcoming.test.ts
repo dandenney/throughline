@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { startThroughline } from "../src/server.ts";
+import { createSideBySideFeed } from "../src/side-by-side.ts";
 
 const writer = "upcoming-writer-token-0000000000000";
 const reader = "upcoming-reader-token-0000000000000";
@@ -29,6 +30,53 @@ const fixtures = [
     endDate: "2026-12-14", status: "definitely", url: "javascript:alert(1)",
   },
 ];
+
+test("a fresh chat reads Side-by-Side plans over the authenticated feed", async (t) => {
+  const apiUrl = "https://side-by-side.example.com/api/upcoming";
+  const apiToken = "side-by-side-feed-test-token";
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.origin !== new URL(apiUrl).origin) return originalFetch(input, init);
+    if (url.href !== apiUrl + "?from=2026-12-13") return new Response(null, { status: 400 });
+    if (new Headers(init?.headers).get("Authorization") !== "Bearer " + apiToken) {
+      return new Response(null, { status: 401 });
+    }
+    return Response.json([fixtures[1], fixtures[0]]);
+  });
+  const service = await startThroughline({
+    ...options, sideBySide: createSideBySideFeed(apiUrl, apiToken, upcomingUrl),
+  });
+  const fresh = new Client({ name: "fresh-reader", version: "0.1.0" });
+  try {
+    await fresh.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const result = await fresh.callTool({ name: "get_upcoming", arguments: {} });
+    assert.deepEqual(result.structuredContent, {
+      today: "2026-12-13",
+      timeZone: "America/Chicago",
+      sideBySide: {
+        status: "available",
+        events: [
+          {
+            id: "art-fair", title: "Winter art fair", startDate: "2026-12-12", endDate: "2026-12-13",
+            status: "tickets", eventUrl: "https://events.example.com/winter-art-fair",
+            source: { name: "Side-by-Side", url: upcomingUrl },
+          },
+          {
+            id: "possible-round", title: "Possible golf round", startDate: "2026-12-20", endDate: "2026-12-20",
+            status: "maybe", eventUrl: null, source: { name: "Side-by-Side", url: upcomingUrl },
+          },
+        ],
+      },
+      recentActivity: [],
+    });
+  } finally {
+    await fresh.close();
+    await service.close();
+  }
+});
 
 function request(url: URL, token: string, method = "GET", path = "/api/upcoming", body?: unknown) {
   return fetch(new URL(path, url), {

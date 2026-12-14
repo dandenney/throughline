@@ -5,6 +5,7 @@ import { calendarDay } from "./calendar.ts";
 export type SideBySideSource = {
   upcomingUrl: string;
   readUpcoming(today: string): Promise<unknown>;
+  close?(): Promise<void>;
 };
 
 const eventRow = z.object({
@@ -44,7 +45,31 @@ export async function upcomingEvents(source: SideBySideSource | undefined, today
   }
 }
 
-export function createSideBySideSource(databaseUrl: string, upcomingUrl: string, ca?: string) {
+export function createSideBySideFeed(apiUrl: string, token: string, upcomingUrl: string): SideBySideSource {
+  const endpoint = URL.parse(apiUrl);
+  if (!endpoint || endpoint.protocol !== "https:" || endpoint.username || endpoint.password) {
+    throw new Error("Set an HTTPS URL for the Side-by-Side feed.");
+  }
+  if (!token.trim()) throw new Error("Set THROUGHLINE_API_TOKEN to the Side-by-Side feed token.");
+  if (!eventWebUrl(upcomingUrl)) throw new Error("Set a web URL for the Side-by-Side Upcoming page.");
+
+  return {
+    upcomingUrl,
+    async readUpcoming(today) {
+      const url = new URL(endpoint);
+      url.searchParams.set("from", today);
+      const response = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) throw new Error("The Side-by-Side feed was unavailable.");
+      return response.json();
+    },
+  };
+}
+
+export function createSideBySideSource(databaseUrl: string, upcomingUrl: string, ca?: string): SideBySideSource {
   const connection = URL.parse(databaseUrl);
   if (
     !connection || !["postgres:", "postgresql:"].includes(connection.protocol)

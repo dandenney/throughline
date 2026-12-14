@@ -1,6 +1,7 @@
 import { mkdir, readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import { createSideBySideSource } from "./side-by-side.ts";
+import { createSideBySideFeed, createSideBySideSource } from "./side-by-side.ts";
+import type { SideBySideSource } from "./side-by-side.ts";
 import { startThroughline } from "./server.ts";
 
 const writer = process.env.THROUGHLINE_WRITER_TOKEN ?? "";
@@ -16,15 +17,26 @@ const proposalWriter = proposalToken !== undefined && proposalItem !== undefined
   : undefined;
 const routine = process.env.THROUGHLINE_ROUTINE?.trim();
 const timeZone = process.env.THROUGHLINE_TIME_ZONE;
+const sideBySideToken = process.env.THROUGHLINE_API_TOKEN;
+const sideBySideApiUrl = process.env.THROUGHLINE_SIDE_BY_SIDE_API_URL;
 const sideBySideDatabaseUrl = process.env.THROUGHLINE_SIDE_BY_SIDE_DATABASE_URL;
 const sideBySideUpcomingUrl = process.env.THROUGHLINE_SIDE_BY_SIDE_UPCOMING_URL;
 const sideBySideCaFile = process.env.THROUGHLINE_SIDE_BY_SIDE_CA_FILE;
-if ((sideBySideDatabaseUrl === undefined) !== (sideBySideUpcomingUrl === undefined)) {
+let sideBySide: SideBySideSource | undefined;
+if (sideBySideToken !== undefined) {
+  sideBySide = createSideBySideFeed(
+    sideBySideApiUrl ?? "https://side-by-side-two.vercel.app/api/upcoming",
+    sideBySideToken,
+    sideBySideUpcomingUrl ?? "https://side-by-side-two.vercel.app/",
+  );
+} else if (sideBySideApiUrl !== undefined) {
+  throw new Error("Set THROUGHLINE_API_TOKEN to use the Side-by-Side feed.");
+} else if (sideBySideDatabaseUrl !== undefined && sideBySideUpcomingUrl !== undefined) {
+  const ca = sideBySideCaFile ? await readFile(sideBySideCaFile, "utf8") : undefined;
+  sideBySide = createSideBySideSource(sideBySideDatabaseUrl, sideBySideUpcomingUrl, ca);
+} else if (sideBySideDatabaseUrl !== undefined || sideBySideUpcomingUrl !== undefined) {
   throw new Error("Set both the Side-by-Side database URL and Upcoming page URL to connect events.");
 }
-const sideBySide = sideBySideDatabaseUrl !== undefined && sideBySideUpcomingUrl !== undefined
-  ? createSideBySideSource(sideBySideDatabaseUrl, sideBySideUpcomingUrl, sideBySideCaFile ? await readFile(sideBySideCaFile, "utf8") : undefined)
-  : undefined;
 const port = Number(process.env.THROUGHLINE_PORT ?? 8787);
 if (!routine) throw new Error("Set THROUGHLINE_ROUTINE to the writer's assigned routine.");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -43,7 +55,7 @@ async function stop() {
   try {
     await service.close();
   } finally {
-    await sideBySide?.close();
+    await sideBySide?.close?.();
   }
 }
 process.on("SIGINT", stop);
