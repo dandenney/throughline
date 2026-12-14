@@ -5,6 +5,9 @@ import { activityRunId, isRoutineSuccess } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
 import { readRequestBody, rejectMethod, send } from "./protocol.ts";
 
+import { exerciseCorrectionInput } from "./exercise.ts";
+import type { createExerciseStore } from "./exercise.ts";
+import { EXERCISE_WRITE_ERRORS } from "./exercise-endpoints.ts";
 import { itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
 import type { createRecapStore } from "./recap.ts";
 
@@ -28,6 +31,9 @@ export const dashboardPaths = [dashboardPath, signInPath, signOutPath, projectPa
 type ActivityStore = ReturnType<typeof createActivityStore>;
 type Activity = ReturnType<ActivityStore["list"]>["activity"][number];
 
+type Exercises = ReturnType<typeof createExerciseStore>;
+type ExerciseProgress = ReturnType<Exercises["progress"]>;
+type CheckIn = ExerciseProgress["checkIns"][number];
 type Recaps = ReturnType<typeof createRecapStore>;
 type Project = ReturnType<Recaps["projects"]>[number];
 
@@ -155,11 +161,85 @@ function projectSection(
   </section>`;
 }
 
+function exerciseSection(exercises: Exercises, time: (iso: string) => string) {
+  const { window, totals, reportedCheckIns, checkIns } = exercises.progress({});
+  const fields = (entry: CheckIn) => `<dl class="recap">
+    <dt>Pushups</dt><dd>${entry.pushups ?? "Unreported"}</dd>
+    <dt>Situps</dt><dd>${entry.situps ?? "Unreported"}</dd>
+    <dt>Source</dt><dd>${sourceReference(entry.source)}</dd>
+    <dt>Recorded</dt><dd>${time(entry.recordedAt)}</dd>
+  </dl>`;
+
+  return `<section class="exercise" aria-labelledby="exercise-title">
+    <h2 id="exercise-title">Weekly exercise</h2>
+    <div class="panel project">
+      <p class="exercise-window"><time datetime="${window.startDate}">${window.startDate}</time> to
+        <time datetime="${window.endDate}">${window.endDate}</time> · ${escape(window.timeZone)}</p>
+      <dl class="exercise-totals">
+        <div><dt>Pushups</dt><dd>${reportedCheckIns.pushups ? totals.pushups : "Unreported"}</dd></div>
+        <div><dt>Situps</dt><dd>${reportedCheckIns.situps ? totals.situps : "Unreported"}</dd></div>
+      </dl>
+      ${checkIns.length ? `<details>
+        <summary>Check-ins</summary>
+        ${checkIns.map((entry) => {
+          const versions = entry.supersedesVersionId ? exercises.history(entry.checkInId).versions : [];
+          const previous = versions.slice(versions.findIndex(({ versionId }) => versionId === entry.versionId) + 1);
+          return `<div class="exercise-check-in">
+            <h3><time datetime="${entry.date}">${entry.date}</time></h3>
+            ${fields(entry)}
+            <details>
+              <summary>Correct counts</summary>
+              <form class="project-form" action="${dashboardPath}" method="post">
+                <input type="hidden" name="checkInId" value="${escape(entry.checkInId)}">
+                <input type="hidden" name="supersedesVersionId" value="${escape(entry.versionId)}">
+                <input type="hidden" name="versionId" value="${randomUUID()}">
+                <p>Leave a count blank to mark it unreported.</p>
+                <label>Pushups <input type="number" name="pushups" min="0" step="1" value="${entry.pushups ?? ""}"></label>
+                <label>Situps <input type="number" name="situps" min="0" step="1" value="${entry.situps ?? ""}"></label>
+                <label>Source <input name="source" required maxlength="${recapLimits.source}"></label>
+                <button type="submit">Save correction</button>
+              </form>
+            </details>
+            ${previous.length ? `<details><summary>Previous versions</summary>
+              <ol>${previous.map((version) => `<li>${fields(version)}</li>`).join("")}</ol>
+            </details>` : ""}
+          </div>`;
+        }).join("")}
+      </details>` : "<p>No check-ins this week.</p>"}
+    </div>
+  </section>`;
+}
+
+function correctExercise(response: ServerResponse, form: URLSearchParams, exercises: Exercises) {
+  const count = (name: string) => {
+    const value = form.get(name);
+    if (value === null) return undefined;
+    return value.trim() === "" ? null : Number(value);
+  };
+  const input = exerciseCorrectionInput.safeParse({
+    checkInId: form.get("checkInId"),
+    supersedesVersionId: form.get("supersedesVersionId"),
+    versionId: form.get("versionId"),
+    pushups: count("pushups"),
+    situps: count("situps"),
+    source: form.get("source"),
+  });
+  const error = (status: number, message: string) => dashboardError(response, status, "Exercise correction", message, { section: "exercise-title", label: "Back to weekly exercise" });
+  if (!input.success) return error(400, "Enter a source and at least one nonnegative whole count.");
+  const result = exercises.correct(input.data);
+  if (result.status === "created" || result.status === "replayed") {
+    return redirect(response, `${dashboardPath}#exercise-title`);
+  }
+  const failure = EXERCISE_WRITE_ERRORS[result.status];
+  return error(failure.status, failure.error);
+}
+
 function dashboardPage(
   response: ServerResponse,
   store: ActivityStore,
   routine: string,
   projects: Project[],
+  exercises: Exercises,
   timeZone: string,
 ) {
   const timestamp = new Intl.DateTimeFormat("en-US", {
@@ -221,6 +301,7 @@ function dashboardPage(
 <main class="dashboard">
   <h1>Dashboard</h1>
   ${projectSection(projects, time, related)}
+  ${exerciseSection(exercises, time)}
   <div class="dashboard-grid">
     <section aria-labelledby="activity-title">
       <h2 id="activity-title">Recent Activity</h2>
@@ -253,13 +334,14 @@ async function readForm(request: IncomingMessage, response: ServerResponse, limi
 }
 
 export function createDashboard({
-  origin, authenticate, activity, routine, recaps, timeZone, now,
+  origin, authenticate, activity, routine, recaps, exercises, timeZone, now,
 }: {
   origin: string | undefined;
   authenticate: (token: string) => boolean;
   activity: ActivityStore;
   routine: string;
   recaps: Recaps;
+  exercises: Exercises;
   timeZone: string;
   now: () => Date;
 }) {
@@ -283,11 +365,10 @@ export function createDashboard({
       if (path === signInPath) return signInPage(response);
       if (path !== dashboardPath) return rejectMethod(response, "POST");
       if (!sessions.has(id)) return redirect(response, signInPath);
-      return dashboardPage(response, activity, routine, recaps.projects(), timeZone);
+      return dashboardPage(response, activity, routine, recaps.projects(), exercises, timeZone);
     }
 
-    if (path === dashboardPath) return rejectMethod(response, "GET");
-    if (request.method !== "POST") return rejectMethod(response, path === signInPath ? "GET, POST" : "POST");
+    if (request.method !== "POST") return rejectMethod(response, path === signInPath || path === dashboardPath ? "GET, POST" : "POST");
     if (request.headers.origin !== allowedOrigin) return send(response, 403, { error: "Open Throughline to continue." });
     if (path === signOutPath) {
       sessions.delete(id);
@@ -295,11 +376,13 @@ export function createDashboard({
       return redirect(response, signInPath);
     }
 
-    if (path === projectPath && !sessions.has(id)) return redirect(response, signInPath);
+    const ownerAction = path === projectPath || path === dashboardPath;
+    if (ownerAction && !sessions.has(id)) return redirect(response, signInPath);
     const form = await readForm(request, response, path === projectPath ? 192 * 1024 : 16 * 1024);
     if (!form) return;
+    if (ownerAction && (sessions.get(id) ?? 0) <= now().getTime()) return redirect(response, signInPath);
+    if (path === dashboardPath) return correctExercise(response, form, exercises);
     if (path === projectPath) {
-      if ((sessions.get(id) ?? 0) <= now().getTime()) return redirect(response, signInPath);
       if (form.get("action") === "attach") {
         const run = activityRunId.safeParse(form.get("runId"));
         const project = itemId.safeParse(form.get("itemId"));
@@ -320,9 +403,16 @@ export function createDashboard({
 }
 
 function projectError(response: ServerResponse, status: number, message: string) {
-  page(response, status, "Project update", `<main class="sign-in">
-    <h1>Project update</h1><p class="error" role="alert">${escape(message)}</p>
-    <a href="${dashboardPath}#projects-title">Back to projects</a>
+  dashboardError(response, status, "Project update", message, { section: "projects-title", label: "Back to projects" });
+}
+
+function dashboardError(
+  response: ServerResponse, status: number, title: string, message: string,
+  back: { section: string; label: string },
+) {
+  page(response, status, title, `<main class="sign-in">
+    <h1>${escape(title)}</h1><p class="error" role="alert">${escape(message)}</p>
+    <a href="${dashboardPath}#${escape(back.section)}">${escape(back.label)}</a>
   </main>`);
 }
 

@@ -117,7 +117,7 @@ test("the remote dashboard requires its configured HTTPS origin and issues a Sec
 });
 
 test("the owner can add and put away a project with no Recap, then restore it", async (t) => {
-  const { view, post } = await projectBrowser(t);
+  const { view, post } = await dashboardBrowser(t);
   assert.match(await view(), /No selected projects/);
   assert.equal((await post({ action: "add", title: "Reading Room" }, "")).status, 303);
   assert.equal((await post({ action: "add", title: "Reading Room" }, undefined, "https://other.example")).status, 403);
@@ -131,10 +131,12 @@ test("the owner can add and put away a project with no Recap, then restore it", 
   assert.match(await view(), /Reading Room[\s\S]*No Recap yet/);
 });
 
-async function projectBrowser(t: import("node:test").TestContext) {
+async function dashboardBrowser(t: import("node:test").TestContext, {
+  path = "/dashboard/projects", timeZone = "UTC", now = "2026-12-14T08:00:00Z",
+} = {}) {
   const service = await startThroughline({
     dbPath: ":memory:", port: 0, writer, reader, owner, routine: "daily-update",
-    now: () => new Date("2026-12-14T08:00:00Z"),
+    timeZone, now: () => new Date(now),
   });
   t.after(() => service.close());
   const signIn = await fetch(new URL("/dashboard/sign-in", service.url), {
@@ -150,7 +152,7 @@ async function projectBrowser(t: import("node:test").TestContext) {
       return response.text();
     },
     post(fields: Record<string, string>, cookie = session, origin = service.url.origin) {
-      return fetch(new URL("/dashboard/projects", service.url), {
+      return fetch(new URL(path, service.url), {
         method: "POST", headers: { cookie, origin },
         body: new URLSearchParams(fields), redirect: "manual",
       });
@@ -159,7 +161,7 @@ async function projectBrowser(t: import("node:test").TestContext) {
 }
 
 test("a browser Recap becomes the current project handoff in a fresh chat", async (t) => {
-  const { url, view, post } = await projectBrowser(t);
+  const { url, view, post } = await dashboardBrowser(t);
   await post({ action: "add", title: "Field notes" });
   const captureId = (await view()).match(/name="captureId" value="([^"]+)"/)?.[1];
   assert.ok(captureId);
@@ -191,7 +193,7 @@ test("a browser Recap becomes the current project handoff in a fresh chat", asyn
 });
 
 test("Activity can point to a put-away project or be attached later by the owner", async (t) => {
-  const { url, view, post } = await projectBrowser(t);
+  const { url, view, post } = await dashboardBrowser(t);
   const record = (runId: string, summary: string, itemId?: string) => fetch(new URL("/api/activity", url), {
     method: "POST", headers: { authorization: `Bearer ${writer}` },
     body: JSON.stringify({ routine: "daily-update", runId, summary, source: "Run log", outcome: "failure", itemId }),
@@ -213,4 +215,57 @@ test("Activity can point to a put-away project or be attached later by the owner
   await post({ action: "restore", itemId: "field-notes" });
   html = await view();
   assert.match(html, /Related Activity[\s\S]*Unmatched capture[\s\S]*Linked capture[\s\S]*Recent Activity/);
+});
+
+test("the owner reviews and corrects weekly exercise check-ins shared with chat", async (t) => {
+  const { url, view, post } = await dashboardBrowser(t, {
+    path: "/dashboard",
+    timeZone: "America/Los_Angeles", now: "2026-12-14T02:00:00Z",
+  });
+  const log = (body: object) => fetch(new URL("/api/exercises/check-ins", url), {
+    method: "POST", headers: { authorization: `Bearer ${owner}` }, body: JSON.stringify(body),
+  });
+  assert.match(await view(), /No check-ins this week/);
+  for (const checkIn of [
+    { checkInId: "push", date: "2026-12-13", pushups: 10, source: "https://example.com/sunday" },
+    { checkInId: "sit", date: "2026-12-07", situps: 0, source: "Monday journal" },
+    { checkInId: "future", date: "2026-12-14", pushups: 90, source: "Future exercise" },
+  ]) assert.equal((await log(checkIn)).status, 201);
+
+  let html = await view();
+  assert.match(html, /2026-12-07[\s\S]*2026-12-13[\s\S]*America\/Los_Angeles/);
+  assert.match(html, /<dt>Pushups<\/dt><dd>10<\/dd>/);
+  assert.match(html, /<dt>Situps<\/dt><dd>0<\/dd>/);
+  assert.match(html, /<dt>Situps<\/dt><dd>Unreported<\/dd>/);
+  assert.match(html, /href="https:\/\/example\.com\/sunday"/);
+  assert.doesNotMatch(html, /Future exercise/);
+  const versionId = html.match(/name="versionId" value="([^"]+)"/)?.[1];
+  assert.ok(versionId);
+  const correction = {
+    checkInId: "push", versionId, supersedesVersionId: "initial", pushups: "17", situps: "",
+    source: "Recounted from log",
+  };
+  assert.equal((await post(correction, "")).headers.get("location"), "/dashboard/sign-in");
+  assert.equal((await post(correction, undefined, "https://other.example")).status, 403);
+  assert.equal((await post({ ...correction, pushups: "-1" })).status, 400);
+  assert.equal((await post(correction)).status, 303);
+  assert.equal((await post(correction)).status, 303);
+  assert.equal((await post({ ...correction, versionId: "stale" })).status, 409);
+  html = await view();
+  assert.match(html, /<dt>Pushups<\/dt><dd>17<\/dd>/);
+  assert.match(html, /Recounted from log[\s\S]*Previous versions[\s\S]*<dt>Pushups<\/dt><dd>10<\/dd>[\s\S]*https:\/\/example\.com\/sunday/);
+
+  const chat = new Client({ name: "fresh-exercise-chat", version: "0.1.0" });
+  try {
+    await chat.connect(new StreamableHTTPClientTransport(new URL("/mcp", url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const progress = await chat.callTool({ name: "get_exercise_progress" });
+    assert.deepEqual((progress.structuredContent as { totals: object }).totals, { pushups: 17, situps: 0 });
+    const history = await chat.callTool({ name: "get_exercise_history", arguments: { checkInId: "push" } });
+    const { versions } = history.structuredContent as { versions: { pushups: number; situps: number | null }[] };
+    assert.deepEqual(versions.map(({ pushups, situps }) => [pushups, situps]), [[17, null], [10, null]]);
+  } finally {
+    await chat.close();
+  }
 });

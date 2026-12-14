@@ -116,6 +116,7 @@ export async function startThroughline(options: Options) {
     activity,
     routine,
     recaps,
+    exercises,
     timeZone: calendar.timeZone,
     now,
   });

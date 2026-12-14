@@ -6,7 +6,7 @@ import { readBody, rejectMethod, send, toolError, toolResult } from "./protocol.
 
 export const exercisePaths = ["/api/exercises", "/api/exercises/check-ins", "/api/exercises/corrections"];
 
-const WRITE_ERRORS = {
+export const EXERCISE_WRITE_ERRORS = {
   conflict: { status: 409, error: "A different entry already uses this check-in or version ID." },
   "unknown-version": { status: 404, error: "The check-in version to correct was not found." },
   "missing-count": { status: 400, error: "Leave at least one exercise count reported." },
@@ -24,13 +24,13 @@ function respondToWrite(response: ServerResponse, result: WriteResult) {
   if (result.status === "created" || result.status === "replayed") {
     return send(response, result.status === "created" ? 201 : 200, result.checkIn);
   }
-  const failure = WRITE_ERRORS[result.status];
+  const failure = EXERCISE_WRITE_ERRORS[result.status];
   return send(response, failure.status, { error: failure.error });
 }
 
 function exerciseToolResult(result: WriteResult) {
   if (result.status === "created" || result.status === "replayed") return toolResult({ checkIn: result.checkIn });
-  return toolError(WRITE_ERRORS[result.status].error);
+  return toolError(EXERCISE_WRITE_ERRORS[result.status].error);
 }
 
 export function createExerciseEndpoints(exercises: ExerciseStore) {
