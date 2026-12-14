@@ -73,9 +73,12 @@ the project ID to resume.
 
 Set `THROUGHLINE_DEVIN_TOKEN` to a distinct random base64url token of at least
 32 characters, then restart Throughline. Store the token in the capture
-client's credential environment and use an MCP endpoint that forwards the
-scoped bearer credential. The MacBook reader relay authenticates a separate
-reader credential and cannot submit Devin outcomes.
+client's credential environment. For direct remote submission, set
+`THROUGHLINE_DEVIN_INGRESS_PORT=8788` and restart. Publish a dedicated HTTPS
+hostname with an exact `^/mcp$` Cloudflare Tunnel route to
+`http://127.0.0.1:8788`. Use a hostname with active public DNS and TLS. The
+listener accepts only `POST /mcp` with the Devin bearer token. The existing
+owner dashboard and MacBook reader relay use separate private routes.
 
 Call `record_devin_outcome` on task handoff. Supply the session's stable
 `runId`, an outcome of `succeeded` or `blocked`, a short summary, and the

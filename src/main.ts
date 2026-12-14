@@ -46,6 +46,11 @@ if (sideBySideToken !== undefined) {
 } else if (sideBySideDatabaseUrl !== undefined || sideBySideUpcomingUrl !== undefined) {
   throw new Error("Set both the Side-by-Side database URL and Upcoming page URL to connect events.");
 }
+const devinIngressPort = process.env.THROUGHLINE_DEVIN_INGRESS_PORT === undefined
+  ? undefined : Number(process.env.THROUGHLINE_DEVIN_INGRESS_PORT);
+if (devinIngressPort !== undefined && (!Number.isInteger(devinIngressPort) || devinIngressPort < 1 || devinIngressPort > 65535)) {
+  throw new Error("THROUGHLINE_DEVIN_INGRESS_PORT must be a valid TCP port.");
+}
 const port = Number(process.env.THROUGHLINE_PORT ?? 8787);
 if (!routine) throw new Error("Set THROUGHLINE_ROUTINE to the writer's assigned routine.");
 if (!Number.isInteger(port) || port < 0 || port > 65535) {
@@ -55,7 +60,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 process.umask(0o077);
 const dbPath = resolve(process.env.THROUGHLINE_DB_PATH ?? ".throughline/activity.sqlite");
 await mkdir(dirname(dbPath), { recursive: true });
-const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, codexRecapWriter, devinWriter, routine, timeZone, sideBySide, port, dashboardOrigin: process.env.THROUGHLINE_DASHBOARD_ORIGIN });
+const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, codexRecapWriter, devinWriter, devinIngressPort, routine, timeZone, sideBySide, port, dashboardOrigin: process.env.THROUGHLINE_DASHBOARD_ORIGIN });
 console.log(`Throughline listening at ${service.url.origin}`);
 
 async function stop() {

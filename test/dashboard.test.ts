@@ -479,14 +479,25 @@ test("the dashboard corrects a Recap and keeps the previous value and its proven
 test("a scoped Devin identity records linked and unmatched task outcomes in the owner dashboard", async (t) => {
   const devinWriter = "test-devin-writer-credential-000000";
   const service = await startThroughline({
-    dbPath: ":memory:", port: 0, writer, reader, owner, devinWriter, routine: "hermes-daily-backup",
+    dbPath: ":memory:", port: 0, writer, reader, owner, devinWriter, devinIngressPort: 0, routine: "hermes-daily-backup",
   });
   const client = new Client({ name: "devin-task", version: "1.0.0" });
   t.after(async () => {
     await client.close();
     await service.close();
   });
-  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+  assert.ok(service.devinIngressUrl);
+  for (const path of ["/dashboard", "/api/overview", "/mcp?other=true"]) {
+    assert.equal((await fetch(new URL(path, service.devinIngressUrl), {
+      method: path.startsWith("/mcp") ? "POST" : "GET", headers: { authorization: `Bearer ${devinWriter}` },
+    })).status, 404);
+  }
+  for (const authorization of [`Bearer ${reader}`, `Bearer ${owner}`, `Bearer ${writer}`, ""]) {
+    assert.equal((await fetch(new URL("/mcp", service.devinIngressUrl), {
+      method: "POST", headers: { authorization },
+    })).status, 401);
+  }
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.devinIngressUrl), {
     requestInit: { headers: { authorization: `Bearer ${devinWriter}` } },
   }));
   assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ["record_devin_outcome"]);

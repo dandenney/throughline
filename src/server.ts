@@ -1,4 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
+import type { Server } from "node:http";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -30,6 +31,7 @@ type Options = {
   proposalWriter?: { token: string; itemId: string };
   codexRecapWriter?: { token: string; itemId: string };
   devinWriter?: string;
+  devinIngressPort?: number;
   routine: string;
   port: number;
   timeZone?: string;
@@ -59,6 +61,9 @@ function canReadMemory(role: Role) {
 }
 
 export async function startThroughline(options: Options) {
+  if (options.devinIngressPort !== undefined && options.devinWriter === undefined) {
+    throw new Error("A Devin writer credential is required for Devin ingress.");
+  }
   const tokens: { role: Role; token: string }[] = [
     { role: "writer", token: options.writer },
     { role: "reader", token: options.reader },
@@ -256,7 +261,12 @@ export async function startThroughline(options: Options) {
     return send(response, failure.status, { error: failure.error });
   }
 
-  async function handle(request: IncomingMessage, response: ServerResponse) {
+  async function handle(request: IncomingMessage, response: ServerResponse, devinOnly: boolean) {
+    const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
+    const role = token && roleForToken(token);
+    if (devinOnly && (request.method !== "POST" || request.url !== "/mcp")) {
+      return send(response, 404, { error: "Unknown endpoint." });
+    }
     const url = new URL(request.url ?? "/", "http://localhost");
     if (dashboard && dashboardPaths.includes(url.pathname)) {
       return dashboard(request, response, url.pathname);
@@ -266,9 +276,7 @@ export async function startThroughline(options: Options) {
       return;
     }
 
-    const token = /^Bearer (\S+)$/i.exec(request.headers.authorization ?? "")?.[1];
-    const role = roleForToken(token ?? "");
-    if (!token || !role) {
+    if (!token || !role || (devinOnly && role !== "devin-outcome")) {
       response.setHeader("www-authenticate", "Bearer");
       send(response, 401, { error: "Valid credentials required." });
       return;
@@ -490,37 +498,52 @@ export async function startThroughline(options: Options) {
     rejectMethod(response, "GET, POST");
   }
 
-  const server = createServer((request, response) => {
-    void handle(request, response).catch(() => {
-      if (response.headersSent) {
-        response.destroy();
-        return;
-      }
-      send(response, 500, { error: "Throughline could not complete the request." });
-    });
-  });
-
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(options.port, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+  function listener(devinOnly: boolean) {
+    return createServer((request, response) => {
+      void handle(request, response, devinOnly).catch(() => {
+        if (response.headersSent) {
+          response.destroy();
+          return;
+        }
+        send(response, 500, { error: "Throughline could not complete the request." });
       });
     });
+  }
+
+  function listen(server: Server, port: number) {
+    return new Promise<URL>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(port, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve(new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`));
+      });
+    });
+  }
+
+  function closeListener(server: Server) {
+    return new Promise<void>((resolve, reject) => {
+      server.close((error) => error ? reject(error) : resolve());
+    });
+  }
+
+  const server = listener(false);
+  const devinPort = options.devinIngressPort;
+  const devinServer = devinPort === undefined ? undefined : listener(true);
+  try {
+    const url = await listen(server, options.port);
+    const devinIngressUrl = devinServer && devinPort !== undefined ? await listen(devinServer, devinPort) : undefined;
+    return {
+      url,
+      devinIngressUrl,
+      async close() {
+        const results = await Promise.allSettled([closeListener(server), ...(devinServer ? [closeListener(devinServer)] : [])]);
+        database.close();
+        for (const result of results) if (result.status === "rejected") throw result.reason;
+      },
+    };
   } catch (error) {
+    if (server.listening) await closeListener(server);
     database.close();
     throw error;
   }
-
-  return {
-    url: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}`),
-    close: () => new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        database.close();
-        if (error) reject(error);
-        else resolve();
-      });
-    }),
-  };
 }
