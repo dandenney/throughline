@@ -43,6 +43,12 @@ export const correctionInput = z.strictObject({
   source: memorySource,
 });
 
+export const CORRECTION_ERRORS = {
+  "unknown-recap": { status: 404, error: "The Recap to correct was not found." },
+  conflict: { status: 409, error: "A different capture already uses this ID." },
+  stale: { status: 409, error: "Read the current Recap before correcting it." },
+} as const;
+
 type OverviewInput = z.infer<typeof overviewItemInput>;
 type RecapInput = z.infer<typeof recapInput>;
 type CorrectionInput = z.infer<typeof correctionInput>;

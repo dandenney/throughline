@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isDeepStrictEqual } from "node:util";
 import { activityRunId, isRoutineSuccess } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
 import { catchUpInput } from "./catch-up.ts";
@@ -8,8 +9,10 @@ import type { createCatchUpStore } from "./catch-up.ts";
 import { exerciseCorrectionInput } from "./exercise.ts";
 import type { createExerciseStore } from "./exercise.ts";
 import { EXERCISE_WRITE_ERRORS } from "./exercise-endpoints.ts";
+import { ADOPTION_ERRORS, commitmentInput } from "./proposal.ts";
+import type { createProposalStore } from "./proposal.ts";
 import { readRequestBody, rejectMethod, send } from "./protocol.ts";
-import { itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
+import { CORRECTION_ERRORS, captureId, correctionInput, itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
 import type { createRecapStore } from "./recap.ts";
 import type { upcomingEvents } from "./side-by-side.ts";
 
@@ -39,8 +42,10 @@ type CatchUpReport = ReturnType<CatchUp>["report"];
 type Exercises = ReturnType<typeof createExerciseStore>;
 type ExerciseProgress = ReturnType<Exercises["progress"]>;
 type CheckIn = ExerciseProgress["checkIns"][number];
+type Proposals = ReturnType<typeof createProposalStore>;
 type Recaps = ReturnType<typeof createRecapStore>;
 type Project = ReturnType<Recaps["projects"]>[number];
+type Recap = NonNullable<Project["recap"]>;
 
 export function dashboardOrigin(value: string | undefined) {
   if (value === undefined) return undefined;
@@ -102,7 +107,7 @@ function sourceReference(source: string) {
   return label;
 }
 
-function recapContent(recap: NonNullable<Project["recap"]>, time: (iso: string) => string) {
+function recapContent(recap: Recap, time: (iso: string) => string) {
   return `<dl class="recap">
     <dt>Status</dt><dd>${escape(recap.currentState)}</dd>
     <dt>Next step</dt><dd>${escape(recap.nextStep)}</dd>
@@ -112,19 +117,112 @@ function recapContent(recap: NonNullable<Project["recap"]>, time: (iso: string) 
   </dl>`;
 }
 
-function recapForm(project: Project) {
+function recapForm(id: string, correction?: Recap) {
+  const heading = correction ? "Correct Recap" : "Save a Recap";
+  const action = correction ? "correct-recap" : "save-recap";
   return `<details>
-    <summary>Save a Recap</summary>
-    <form class="project-form" action="${projectPath}" method="post">
-      <input type="hidden" name="itemId" value="${escape(project.itemId)}">
+    <summary>${heading}</summary>
+    <form class="project-form" action="${correction ? dashboardPath : projectPath}" method="post">
+      <input type="hidden" name="itemId" value="${escape(id)}">
       <input type="hidden" name="captureId" value="${randomUUID()}">
-      <label>Status <textarea name="currentState" required maxlength="${recapLimits.currentState}" rows="3"></textarea></label>
-      <label>Next step <textarea name="nextStep" required maxlength="${recapLimits.nextStep}" rows="2"></textarea></label>
-      <label>Unresolved (one per line) <textarea name="unresolved" rows="2"></textarea></label>
-      <label>Source <input name="source" required maxlength="${recapLimits.source}"></label>
-      <button name="action" value="save-recap">Save Recap</button>
+      ${correction ? `<input type="hidden" name="supersedesCaptureId" value="${escape(correction.captureId)}">` : ""}
+      <label>Status <textarea name="currentState" required maxlength="${recapLimits.currentState}" rows="3">
+${escape(correction?.currentState ?? "")}</textarea></label>
+      <label>Next step <textarea name="nextStep" required maxlength="${recapLimits.nextStep}" rows="2">
+${escape(correction?.nextStep ?? "")}</textarea></label>
+      ${correction ? `<details class="unresolved-items">
+        <summary>Unresolved items</summary>
+        ${Array.from({ length: recapLimits.unresolvedCount }, (_, index) => `<label>Item ${index + 1}
+          <textarea name="unresolvedItem" maxlength="${recapLimits.unresolvedLine}" rows="2">
+${escape(correction.unresolved[index] ?? "")}</textarea></label>`).join("")}
+      </details>` : '<label>Unresolved (one per line) <textarea name="unresolved" rows="2"></textarea></label>'}
+      <label>${correction ? "Correction source" : "Source"} <input name="source" required maxlength="${recapLimits.source}"></label>
+      <button name="action" value="${action}">${correction ? "Save correction" : "Save Recap"}</button>
     </form>
   </details>`;
+}
+
+function recapHistoryForm(id: string, before: string, label: string) {
+  return `<form action="${dashboardPath}" method="post">
+    <input type="hidden" name="itemId" value="${escape(id)}">
+    <input type="hidden" name="beforeCaptureId" value="${escape(before)}">
+    <button class="quiet-button" name="action" value="recap-history">${label}</button>
+  </form>`;
+}
+
+function projectRecap(project: Project, time: ReturnType<typeof timeRenderer>) {
+  const { recap, itemId } = project;
+  if (!recap) return '<p class="project-empty">No Recap yet.</p>';
+  return `${recapContent(recap, time)}
+    ${recapForm(itemId, recap)}
+    ${recapHistoryForm(itemId, recap.captureId, "Previous Recaps")}`;
+}
+
+function recapHistoryPage(response: ServerResponse, form: URLSearchParams, recaps: Recaps, timeZone: string) {
+  const id = itemId.safeParse(form.get("itemId"));
+  const before = captureId.safeParse(form.get("beforeCaptureId"));
+  if (!id.success || !before.success) return dashboardError(response, 400, "Recap history", "Choose a Recap to view its history.");
+  const history = recaps.history(id.data, before.data);
+  if (!history) return dashboardError(response, 404, "Recap history", "That Recap was not found.");
+  const time = timeRenderer(timeZone);
+  const versions = history.captures.map(({ captureId }) => recaps.getRecap(id.data, captureId));
+  page(response, 200, "Previous Recaps", `${topbar()}
+<main class="dashboard recap-history">
+  <a href="${dashboardPath}#project-${escape(id.data)}">Back to project</a>
+  <h1>Previous Recaps</h1>
+  <div class="panel">
+    ${versions.length ? `<ol class="feed">${versions.map((recap) => recap
+      ? `<li class="run">${recapContent(recap, time)}</li>` : "").join("")}</ol>`
+      : '<p class="empty">There are no earlier Recaps.</p>'}
+  </div>
+  ${history.nextBeforeCaptureId ? recapHistoryForm(id.data, history.nextBeforeCaptureId, "Older Recaps") : ""}
+</main>`);
+}
+
+function unresolvedLines(value: string) {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function correctRecap(response: ServerResponse, form: URLSearchParams, recaps: Recaps) {
+  const error = (status: number, message: string) => dashboardError(response, status, "Recap correction", message, {
+    section: "projects-title", label: "Back to projects",
+  });
+  const id = itemId.safeParse(form.get("itemId"));
+  const supersedes = captureId.safeParse(form.get("supersedesCaptureId"));
+  if (!id.success || !supersedes.success) return error(400, "Choose a Recap to correct.");
+  const previous = recaps.getRecap(id.data, supersedes.data);
+  if (!previous) {
+    const failure = CORRECTION_ERRORS["unknown-recap"];
+    return error(failure.status, failure.error);
+  }
+  const normalize = (value: string) => value.replace(/\r\n?/g, "\n");
+  const changed = (field: string, original: string) => {
+    const next = form.get(field)?.trim();
+    return next === undefined || normalize(next) === normalize(original) ? undefined : normalize(next);
+  };
+  const unresolved = form.getAll("unresolvedItem");
+  const submittedItems = unresolved.map((value, index) => {
+    const revised = normalize(value.trim());
+    const original = previous.unresolved[index];
+    return original !== undefined && normalize(original) === revised ? original : revised;
+  }).filter(Boolean);
+  const unresolvedChanged = unresolved.length > 0 && !isDeepStrictEqual(submittedItems, previous.unresolved);
+  const input = correctionInput.safeParse({
+    itemId: id.data, captureId: form.get("captureId"), supersedesCaptureId: supersedes.data,
+    changes: {
+      currentState: changed("currentState", previous.currentState),
+      nextStep: changed("nextStep", previous.nextStep),
+      unresolved: unresolvedChanged ? submittedItems : undefined,
+    },
+    source: form.get("source"),
+  });
+  if (!input.success) return error(400, "Change at least one Recap field and enter a correction source.");
+  const result = recaps.correctRecap(input.data);
+  if (result.status === "created" || result.status === "replayed") {
+    return redirect(response, `${dashboardPath}#project-${id.data}`);
+  }
+  const failure = CORRECTION_ERRORS[result.status];
+  return error(failure.status, failure.error);
 }
 
 function projectSection(
@@ -145,9 +243,9 @@ function projectSection(
     <div class="project-list">
       ${selected.map((project) => `<article class="panel project" id="project-${escape(project.itemId)}">
         <h3>${escape(project.title)}</h3>
-        ${project.recap ? recapContent(project.recap, time) : '<p class="project-empty">No Recap yet.</p>'}
+        ${projectRecap(project, time)}
         ${related(project.itemId)}
-        ${recapForm(project)}
+        ${recapForm(project.itemId)}
         ${control(project, "put-away", "Put away")}
       </article>`).join("") || '<p class="panel empty">No selected projects.</p>'}
       <details class="panel project">
@@ -164,6 +262,55 @@ function projectSection(
       </details>` : ""}
     </div>
   </section>`;
+}
+
+function decisionsSection(proposals: Proposals, time: ReturnType<typeof timeRenderer>) {
+  const decisions = proposals.decisions();
+  const pending = decisions.filter(({ commitment }) => !commitment);
+  const commitments = decisions.filter(({ commitment }) => commitment);
+  const row = (entry: (typeof decisions)[number]) => `<li class="run">
+    <h3>${escape(entry.itemTitle)}</h3>
+    <p>${escape(entry.text)}</p>
+    <dl class="recap">
+      <dt>Proposal source</dt><dd>${sourceReference(entry.source)}</dd>
+      <dt>Proposed</dt><dd>${time(entry.recordedAt)}</dd>
+      ${entry.commitment ? `
+        <dt>Acceptance source</dt><dd>${sourceReference(entry.commitment.source)}</dd>
+        <dt>Adopted</dt><dd>${time(entry.commitment.recordedAt)}</dd>` : ""}
+    </dl>
+    ${!entry.commitment ? `<form class="project-form" action="${dashboardPath}" method="post">
+      <input type="hidden" name="itemId" value="${escape(entry.itemId)}">
+      <input type="hidden" name="proposalId" value="${escape(entry.proposalId)}">
+      <label>Acceptance source <input name="source" required maxlength="${recapLimits.source}"></label>
+      <button type="submit" name="action" value="adopt-proposal">Adopt as Commitment</button>
+    </form>` : ""}
+  </li>`;
+
+  return `<section class="decisions" aria-labelledby="decisions-title">
+    <h2 id="decisions-title">Decisions</h2>
+    <div class="panel">
+      <h3 class="panel-heading">Pending Proposals</h3>
+      ${pending.length ? `<ul class="feed">${pending.map(row).join("")}</ul>` : '<p class="empty">No pending Proposals.</p>'}
+      ${commitments.length ? `<details class="decision-history">
+        <summary>Commitments</summary>
+        <ul class="feed">${commitments.map(row).join("")}</ul>
+      </details>` : ""}
+    </div>
+  </section>`;
+}
+
+function adoptProposal(response: ServerResponse, form: URLSearchParams, proposals: Proposals) {
+  const error = (status: number, message: string) => dashboardError(response, status, "Adopt Proposal", message, {
+    section: "decisions-title", label: "Back to decisions",
+  });
+  const input = commitmentInput.safeParse({
+    itemId: form.get("itemId"), proposalId: form.get("proposalId"), source: form.get("source"),
+  });
+  if (!input.success) return error(400, "Choose a Proposal and enter the source of your acceptance.");
+  const result = proposals.adopt(input.data);
+  if (result.status === "created" || result.status === "replayed") return redirect(response, `${dashboardPath}#decisions-title`);
+  const failure = ADOPTION_ERRORS[result.status];
+  return error(failure.status, failure.error);
 }
 
 function exerciseSection(exercises: Exercises, time: (iso: string) => string) {
@@ -349,12 +496,14 @@ function dashboardPage(
   response: ServerResponse,
   store: ActivityStore,
   routine: string,
-  projects: Project[],
+  recaps: Recaps,
+  proposals: Proposals,
   exercises: Exercises,
   plans: UpcomingPlans,
   timeZone: string,
 ) {
   const time = timeRenderer(timeZone);
+  const projects = recaps.projects();
   const activity = store.list(routine).activity;
   const successes = activity.filter(isRoutineSuccess);
   const projectsById = new Map(projects.map((project) => [project.itemId, project]));
@@ -402,6 +551,7 @@ function dashboardPage(
     </form>
   </div>
   ${projectSection(projects, time, related)}
+  ${decisionsSection(proposals, time)}
   ${exerciseSection(exercises, time)}
   ${upcomingSection(plans)}
   <div class="dashboard-grid">
@@ -436,13 +586,14 @@ async function readForm(request: IncomingMessage, response: ServerResponse, limi
 }
 
 export function createDashboard({
-  origin, authenticate, activity, routine, recaps, exercises, catchUp, readUpcomingPlans, timeZone, now,
+  origin, authenticate, activity, routine, recaps, proposals, exercises, catchUp, readUpcomingPlans, timeZone, now,
 }: {
   origin: string | undefined;
   authenticate: (token: string) => boolean;
   activity: ActivityStore;
   routine: string;
   recaps: Recaps;
+  proposals: Proposals;
   exercises: Exercises;
   catchUp: CatchUp;
   readUpcomingPlans: () => Promise<UpcomingPlans>;
@@ -472,7 +623,7 @@ export function createDashboard({
       if (!sessions.has(id)) return redirect(response, signInPath);
       const plans = await readUpcomingPlans();
       if (!hasActiveSession(id)) return redirect(response, signInPath);
-      return dashboardPage(response, activity, routine, recaps.projects(), exercises, plans, timeZone);
+      return dashboardPage(response, activity, routine, recaps, proposals, exercises, plans, timeZone);
     }
 
     if (request.method !== "POST") return rejectMethod(response, path === signInPath || path === dashboardPath ? "GET, POST" : "POST");
@@ -485,12 +636,15 @@ export function createDashboard({
 
     const ownerAction = path === projectPath || path === dashboardPath;
     if (ownerAction && !sessions.has(id)) return redirect(response, signInPath);
-    const form = await readForm(request, response, path === projectPath ? 192 * 1024 : 16 * 1024);
+    const form = await readForm(request, response, ownerAction ? 192 * 1024 : 16 * 1024);
     if (!form) return;
     if (ownerAction && !hasActiveSession(id)) return redirect(response, signInPath);
     if (path === dashboardPath) {
       const action = form.get("action");
       if (action === "correct-exercise" || action === null) return correctExercise(response, form, exercises);
+      if (action === "recap-history") return recapHistoryPage(response, form, recaps, timeZone);
+      if (action === "correct-recap") return correctRecap(response, form, recaps);
+      if (action === "adopt-proposal") return adoptProposal(response, form, proposals);
       if (action === "catch-up") {
         const input = catchUpInput.safeParse({ requestId: form.get("requestId") });
         if (input.success) return catchUpPage(response, catchUp(input.data.requestId).report);
@@ -549,7 +703,7 @@ function updateProject(response: ServerResponse, form: URLSearchParams, recaps: 
       captureId: form.get("captureId"),
       currentState: form.get("currentState"),
       nextStep: form.get("nextStep"),
-      unresolved: (form.get("unresolved") ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+      unresolved: unresolvedLines(form.get("unresolved") ?? ""),
       source: form.get("source"),
     });
     if (!input.success) {

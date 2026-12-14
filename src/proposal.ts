@@ -12,6 +12,11 @@ export const proposalInput = z.strictObject({
 });
 export const commitmentInput = z.strictObject({ itemId, proposalId, source: memorySource });
 
+export const ADOPTION_ERRORS = {
+  "unknown-proposal": { status: 404, error: "No Proposal exists with that ID for this item." },
+  conflict: { status: 409, error: "This Commitment already has a different source." },
+} as const;
+
 type ProposalInput = z.infer<typeof proposalInput>;
 type CommitmentInput = z.infer<typeof commitmentInput>;
 type Proposal = ProposalInput & { recordedAt: string };
@@ -42,6 +47,13 @@ export function createProposalStore(database: DatabaseSync, now: () => Date) {
   const findCommitment = database.prepare("SELECT * FROM commitment WHERE itemId = ? AND proposalId = ?");
   const itemProposals = database.prepare("SELECT * FROM proposal WHERE itemId = ? ORDER BY rowid DESC");
   const itemCommitments = database.prepare("SELECT * FROM commitment WHERE itemId = ? ORDER BY rowid DESC");
+  const dashboardDecisions = database.prepare(`
+    SELECT p.*, i.title AS itemTitle, c.source AS commitmentSource, c.recordedAt AS committedAt
+    FROM proposal p
+    JOIN overview_item i ON i.itemId = p.itemId
+    LEFT JOIN commitment c ON c.itemId = p.itemId AND c.proposalId = p.proposalId
+    ORDER BY coalesce(c.recordedAt, p.recordedAt) DESC, p.rowid DESC
+  `);
   const changedProposals = database.prepare("SELECT * FROM proposal WHERE recordedAt >= ? AND recordedAt < ?");
   const changedCommitments = database.prepare("SELECT * FROM commitment WHERE recordedAt >= ? AND recordedAt < ?");
   const insertProposal = database.prepare(`
@@ -54,6 +66,15 @@ export function createProposalStore(database: DatabaseSync, now: () => Date) {
   `);
 
   return {
+    decisions() {
+      const rows = dashboardDecisions.all() as (Proposal & { itemTitle: string } & (
+        { committedAt: string; commitmentSource: string } | { committedAt: null; commitmentSource: null }
+      ))[];
+      return rows.map(({ committedAt, commitmentSource, ...proposal }) => ({
+        ...proposal,
+        commitment: committedAt === null ? null : { recordedAt: committedAt, source: commitmentSource },
+      }));
+    },
     save({ itemId, proposalId, text, source }: ProposalInput) {
       if (!findItem.get(itemId)) return { status: "unknown-item" as const };
       const row = insertProposal.get(itemId, proposalId, text, source, now().toISOString()) as Proposal | undefined;

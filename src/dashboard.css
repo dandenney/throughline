@@ -93,3 +93,9 @@ button { min-height: 2.75rem; border: 1px solid var(--accent); border-radius: .4
 .plan h3 { overflow-wrap: anywhere; }
 .plan p { margin: .2rem 0 0; }
 .plan-status { color: var(--muted); font-size: .875rem; }
+.decisions { margin-bottom: 1.5rem; }
+.decisions .run { overflow-wrap: anywhere; }
+.decision-history { padding: .75rem 1.25rem; border-top: 1px solid var(--border); }
+.unresolved-items label { margin-block: .5rem; }
+.recap-history > h1 { margin-block: .5rem 1rem; }
+.recap-history > form { margin-top: 1rem; }

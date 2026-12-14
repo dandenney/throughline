@@ -133,10 +133,13 @@ test("the owner can add and put away a project with no Recap, then restore it", 
 
 async function dashboardBrowser(t: import("node:test").TestContext, {
   path = "/dashboard/projects", timeZone = "UTC", now = () => new Date("2026-12-14T08:00:00Z"),
+  proposalWriter,
+}: {
+  path?: string; timeZone?: string; now?: () => Date; proposalWriter?: { token: string; itemId: string };
 } = {}) {
   const service = await startThroughline({
     dbPath: ":memory:", port: 0, writer, reader, owner, routine: "daily-update",
-    timeZone, now,
+    timeZone, now, proposalWriter,
   });
   t.after(() => service.close());
   const signIn = await fetch(new URL("/dashboard/sign-in", service.url), {
@@ -151,7 +154,7 @@ async function dashboardBrowser(t: import("node:test").TestContext, {
       assert.equal(response.status, 200);
       return response.text();
     },
-    post(fields: Record<string, string>, cookie = session, origin = service.url.origin) {
+    post(fields: Record<string, string> | URLSearchParams, cookie = session, origin = service.url.origin) {
       return fetch(new URL(path, service.url), {
         method: "POST", headers: { cookie, origin },
         body: new URLSearchParams(fields), redirect: "manual",
@@ -357,6 +360,117 @@ test("explicit dashboard and chat Catch-ups share a cutoff across ordinary reads
     assert.match(last, new RegExp(`datetime="${chatCutoff}"`));
     assert.match(last, /chat-to-browser/);
     assert.doesNotMatch(last, /browser-to-chat|failed-backup|recap-note/);
+  } finally {
+    await chat.close();
+  }
+});
+
+test("the dashboard owner explicitly adopts a scoped Proposal and chat sees the Commitment", async (t) => {
+  const proposer = "test-dashboard-proposer-credential-0000";
+  const itemId = "field-notes";
+  const { url, view, post } = await dashboardBrowser(t, {
+    path: "/dashboard", proposalWriter: { token: proposer, itemId },
+  });
+  const write = (path: string, token: string, body: object, method = "POST") => fetch(new URL(path, url), {
+    method, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+  });
+  assert.equal((await write("/api/overview", owner, {
+    itemId, title: "Field notes", kind: "possibility", tracked: false, source: "Notebook",
+  }, "PUT")).status, 200);
+  const proposal = { itemId, proposalId: "share-notes", text: "Share <field notes>", source: "https://example.com/proposal" };
+  assert.equal((await write("/api/proposals", proposer, proposal)).status, 201);
+  const suggested = await view();
+  assert.match(suggested, /Pending Proposals[\s\S]*Field notes[\s\S]*Share &lt;field notes&gt;[\s\S]*href="https:\/\/example\.com\/proposal"/);
+  assert.match(suggested, /value="adopt-proposal">Adopt as Commitment<\/button>/);
+
+  const adoption = { itemId, proposalId: proposal.proposalId, source: "Owner approval in dashboard" };
+  assert.equal((await write("/api/commitments", proposer, adoption)).status, 403);
+  assert.equal((await post({ action: "adopt-proposal", ...adoption }, `throughline_dashboard=${proposer}`)).headers.get("location"), "/dashboard/sign-in");
+  assert.equal((await post({ action: "adopt-proposal", ...adoption, source: "" })).status, 400);
+  assert.equal((await post({ action: "adopt-proposal", ...adoption })).status, 303);
+  assert.equal((await post({ action: "adopt-proposal", ...adoption })).status, 303);
+  const adopted = await view();
+  assert.match(adopted, /No pending Proposals/);
+  assert.match(adopted, /Commitments[\s\S]*Share &lt;field notes&gt;[\s\S]*Owner approval in dashboard/);
+  assert.doesNotMatch(adopted, /value="adopt-proposal"/);
+
+  const chat = new Client({ name: "fresh-decision-chat", version: "0.1.0" });
+  try {
+    await chat.connect(new StreamableHTTPClientTransport(new URL("/mcp", url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const result = await chat.callTool({ name: "get_proposals", arguments: { itemId } });
+    assert.deepEqual((result.structuredContent as { commitments: unknown[] }).commitments, [{
+      ...adoption, recordedAt: "2026-12-14T08:00:00.000Z",
+    }]);
+  } finally {
+    await chat.close();
+  }
+});
+
+test("the dashboard corrects a Recap and keeps the previous value and its provenance inspectable", async (t) => {
+  let now = new Date("2026-12-14T08:00:00Z");
+  const { url, view, post } = await dashboardBrowser(t, { path: "/dashboard", now: () => now });
+  const write = (path: string, token: string, body: object, method = "POST") => fetch(new URL(path, url), {
+    method, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+  });
+  const itemId = "field-notes";
+  const oldRecap = {
+    itemId, captureId: "original", currentState: "Draft ready", nextStep: "Send draft",
+    unresolved: ["Check map\r\nConfirm labels", "Old owner"], source: "https://example.com/original",
+  };
+  assert.equal((await write("/api/overview", owner, {
+    itemId, title: "Field notes", kind: "project", tracked: true, source: "Notebook",
+  }, "PUT")).status, 200);
+  assert.equal((await write("/api/recaps", owner, oldRecap)).status, 201);
+  now = new Date("2026-12-14T09:00:00Z");
+  const html = await view();
+  const form = html.match(/<summary>Correct Recap<\/summary>([\s\S]*?)<\/form>/)?.[1];
+  assert.ok(form);
+  const captureId = form.match(/name="captureId" value="([^"]+)"/)?.[1];
+  assert.ok(captureId);
+  assert.match(form, /name="supersedesCaptureId" value="original"/);
+  const correction = {
+    action: "correct-recap", itemId, captureId, supersedesCaptureId: oldRecap.captureId,
+    currentState: "Draft approved", nextStep: oldRecap.nextStep,
+    source: "https://example.com/correction",
+  };
+  assert.equal((await write("/api/recaps/corrections", writer, {
+    itemId, captureId, supersedesCaptureId: oldRecap.captureId,
+    changes: { currentState: correction.currentState }, source: correction.source,
+  })).status, 403);
+  assert.equal((await post(correction, "")).headers.get("location"), "/dashboard/sign-in");
+  assert.equal((await post(correction, undefined, "https://other.example")).status, 403);
+  assert.equal((await post({ ...correction, currentState: oldRecap.currentState })).status, 400);
+  const fields = new URLSearchParams(correction);
+  fields.append("unresolvedItem", "Check map\r\nConfirm labels");
+  fields.append("unresolvedItem", "New owner");
+  assert.equal((await post(fields)).status, 303);
+  assert.equal((await post(fields)).status, 303);
+  assert.equal((await post({ ...correction, captureId: "stale" })).status, 409);
+  const corrected = await view();
+  assert.match(corrected, /Draft approved[\s\S]*2026-12-14T09:00:00\.000Z[\s\S]*href="https:\/\/example\.com\/correction"/);
+  assert.match(corrected, /value="recap-history">Previous Recaps<\/button>/);
+  const historical = await post({ action: "recap-history", itemId, beforeCaptureId: captureId });
+  assert.equal(historical.status, 200);
+  assert.match(await historical.text(), /Previous Recaps[\s\S]*Draft ready[\s\S]*2026-12-14T08:00:00\.000Z[\s\S]*href="https:\/\/example\.com\/original"/);
+
+  const chat = new Client({ name: "fresh-correction-chat", version: "0.1.0" });
+  try {
+    await chat.connect(new StreamableHTTPClientTransport(new URL("/mcp", url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const latest = await chat.callTool({ name: "get_recap", arguments: { itemId } });
+    assert.deepEqual(latest.structuredContent, { recap: {
+      ...oldRecap, captureId, supersedesCaptureId: "original", currentState: "Draft approved",
+      unresolved: ["Check map\r\nConfirm labels", "New owner"],
+      source: correction.source, recordedAt: "2026-12-14T09:00:00.000Z",
+    } });
+    const previous = await chat.callTool({ name: "get_recap", arguments: { itemId, captureId: "original" } });
+    assert.deepEqual(previous.structuredContent, { recap: { ...oldRecap, recordedAt: "2026-12-14T08:00:00.000Z" } });
+    assert.equal((await write("/api/recaps", owner, { ...oldRecap, captureId: "new-handoff" })).status, 201);
+    const earlier = await (await post({ action: "recap-history", itemId, beforeCaptureId: "new-handoff" })).text();
+    assert.match(earlier, /Draft approved[\s\S]*Draft ready/);
   } finally {
     await chat.close();
   }

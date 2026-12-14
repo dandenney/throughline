@@ -14,8 +14,8 @@ import { createExerciseStore } from "./exercise.ts";
 import { createExerciseEndpoints, exercisePaths } from "./exercise-endpoints.ts";
 import { readBody, rejectMethod, send, toolError, toolResult } from "./protocol.ts";
 import { createActivityStore, newActivity, routineName } from "./activity.ts";
-import { commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
-import { captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
+import { ADOPTION_ERRORS, commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
+import { CORRECTION_ERRORS, captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
 
 import { upcomingEvents } from "./side-by-side.ts";
 import type { SideBySideSource } from "./side-by-side.ts";
@@ -37,19 +37,10 @@ type Options = {
 };
 
 const MAX_RECAP_BODY_BYTES = 96 * 1024;
-const CORRECTION_ERRORS = {
-  "unknown-recap": { status: 404, error: "The Recap to correct was not found." },
-  conflict: { status: 409, error: "A different capture already uses this ID." },
-  stale: { status: 409, error: "Read the current Recap before correcting it." },
-} as const;
 const UNKNOWN_HISTORY_CURSOR = "No Recap exists with that capture ID for this item.";
 const PROPOSAL_ERRORS = {
   "unknown-item": { status: 404, error: "Add the item before saving its Proposal." },
   conflict: { status: 409, error: "A different Proposal already uses this ID." },
-} as const;
-const ADOPTION_ERRORS = {
-  "unknown-proposal": { status: 404, error: "No Proposal exists with that ID for this item." },
-  conflict: { status: 409, error: "This Commitment already has a different source." },
 } as const;
 const RUN_CONFLICT = "This run already has a different Activity.";
 const RECAP_CONFLICT = "A different Recap already uses this capture ID.";
@@ -120,6 +111,7 @@ export async function startThroughline(options: Options) {
     activity,
     routine,
     recaps,
+    proposals,
     exercises,
     catchUp,
     readUpcomingPlans,
