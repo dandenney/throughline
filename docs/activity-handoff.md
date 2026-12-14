@@ -53,6 +53,25 @@ codex mcp add throughline --url http://127.0.0.1:8787/mcp \
 
 Open a fresh chat and ask, “What was the most recent outcome in Throughline? Include its source and recording time.” The `list_activity` tool returns up to 20 Activities for the configured routine, newest first. The same reader credential can use `GET /api/activity`.
 
+## Read from outside the home network
+
+Use the Mac mini as the tunnel origin. Choose a hostname on your Cloudflare zone and create a self-hosted Access application for it with a **Service Auth** policy that grants the Codex reader's Cloudflare service token. Route the protected hostname through a named tunnel to `http://127.0.0.1:8787`. Hermes continues to use the loopback URL on the mini. [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) · [Cloudflare service tokens](https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/)
+
+On the reader machine, set the three credential variables in the environment that launches Codex. Use your chosen hostname in the MCP configuration:
+
+```toml
+[mcp_servers.throughline]
+url = "https://throughline.example.com/mcp"
+bearer_token_env_var = "THROUGHLINE_READER_TOKEN"
+env_http_headers = { "CF-Access-Client-Id" = "THROUGHLINE_CF_CLIENT_ID", "CF-Access-Client-Secret" = "THROUGHLINE_CF_CLIENT_SECRET" }
+```
+
+Cloudflare checks the service token headers. Throughline checks the separate reader bearer token. The configuration stores environment variable names. [Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
+
+1. Open the remote MCP URL without credentials and confirm Access blocks the request.
+2. Run the selected Hermes job and confirm its existing Discord delivery reports a successful save to Throughline.
+3. Put the laptop on a phone hotspot. Start a fresh Codex chat and confirm it reports the same outcome, source, and recording time over the remote MCP connection.
+
 ## Verify
 
 Run `npm run typecheck` and `npm test`. The integration tests use loopback and disposable storage to exercise restart persistence, credential scopes, retried runs, and the read from a fresh MCP client.
