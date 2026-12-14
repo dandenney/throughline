@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { DAY_MS } from "./calendar.ts";
-import type { Calendar } from "./calendar.ts";
+import type { Calendar, TimeWindow } from "./calendar.ts";
 
 export const routineName = z.string().trim().min(1).max(100);
 
@@ -10,7 +10,7 @@ export const newActivity = z.strictObject({
   routine: routineName,
   runId: z.string().trim().min(1).max(200),
   outcome: z.enum(["success", "failure"]),
-  materialChange: z.boolean().optional(),
+  materialChange: z.boolean().optional().describe("Set true when this run reports a material change to show separately in Catch-up."),
   summary: z.string().trim().min(1).max(2000),
   source: z.string().trim().min(1).max(1000),
 });
@@ -83,8 +83,8 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
         ) as ActivityRow[]).filter((row) => calendar.date(row.recordedAt) === day).map(readActivity),
       };
     },
-    between(routine: string, from: string, through: string) {
-      return (range.all(routine, from, through) as ActivityRow[]).map(readActivity);
+    between(routine: string, { startInclusive, endExclusive }: TimeWindow) {
+      return (range.all(routine, startInclusive, endExclusive) as ActivityRow[]).map(readActivity);
     },
   };
 }

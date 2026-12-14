@@ -30,7 +30,7 @@ hermes mcp add throughline --url http://127.0.0.1:8787/mcp
 
 Select bearer authentication in the terminal prompt and supply the writer token there. Retain the job's existing toolsets and add `mcp-throughline` to that job's `enabled_toolsets`. Keep this writer toolset out of the Discord platform toolsets so routine writes belong to the scheduled job.
 
-When the chosen job finishes, have it call `mcp_throughline_record_activity` with its stable run ID, actual outcome, short shareable summary, and source. The tool takes the routine from the writer's grant. Hermes can confirm what was saved in its existing Discord delivery after the tool succeeds. [Hermes MCP toolsets](https://hermesagent.com/docs/user-guide/features/mcp#toolsets) · [Hermes cron toolsets](https://hermesagent.com/docs/user-guide/features/cron#toolsets-available-to-cron-jobs)
+When the chosen job finishes, have it call `mcp_throughline_record_activity` with its stable run ID, actual outcome, short shareable summary, and source. Set `materialChange: true` when the run reports an important change that should stand on its own in Catch-up. The tool takes the routine from the writer's grant. Hermes can confirm what was saved in its existing Discord delivery after the tool succeeds. [Hermes MCP toolsets](https://hermesagent.com/docs/user-guide/features/mcp#toolsets) · [Hermes cron toolsets](https://hermesagent.com/docs/user-guide/features/cron#toolsets-available-to-cron-jobs)
 
 A script-based job can send the following JSON to `POST /api/activity` instead. Pass the token as a Bearer credential via the Authorization header and keep it in the job's environment or secret store.
 

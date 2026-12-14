@@ -103,7 +103,7 @@ test("a fresh chat groups run successes, surfaces exceptions, and can look up an
 
     date = new Date("2026-12-13T18:00:00.000Z");
     const firstChat = await chat("first-reader", reader);
-    const caught = await firstChat.callTool({ name: "catch_up", arguments: { requestId: "first-read" } });
+    const caught = await firstChat.callTool({ name: "catch_up", arguments: {} });
     const first = caught.structuredContent as {
       window: { through: string };
       routineSuccesses: unknown[];
@@ -112,6 +112,11 @@ test("a fresh chat groups run successes, surfaces exceptions, and can look up an
     };
     assert.deepEqual(first.routineSuccesses, [{
       routine, count: 5, firstRecordedAt: "2026-12-06T18:00:00.000Z", lastRecordedAt: "2026-12-10T18:00:00.000Z",
+      runs: [10, 9, 8, 7, 6].map((day) => ({
+        runId: `success-${day}`,
+        source: `Hermes run success-${day}`,
+        recordedAt: `2026-12-${String(day).padStart(2, "0")}T18:00:00.000Z`,
+      })),
     }]);
     assert.deepEqual(first.notableActivity, [change, failure]);
     assert.deepEqual(first.memoryChanges.map(({ type, record }) => [type, record.source]), [["overview-item", "Owner update"]]);
@@ -125,7 +130,7 @@ test("a fresh chat groups run successes, surfaces exceptions, and can look up an
 
     date = new Date("2026-12-14T18:00:00.000Z");
     const secondChat = await chat("second-reader", owner);
-    const next = await secondChat.callTool({ name: "catch_up", arguments: { requestId: "second-read" } });
+    const next = await secondChat.callTool({ name: "catch_up", arguments: {} });
     const second = next.structuredContent as { window: { from: string }; routineSuccesses: { count: number }[]; notableActivity: unknown[] };
     assert.equal(second.window.from, first.window.through);
     assert.equal(second.routineSuccesses[0].count, 1);
@@ -173,5 +178,31 @@ test("Catch-up keeps the history of Activities recorded before the material-chan
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("Catch-up preserves successive overview changes without reporting an identical retry", async () => {
+  let date = new Date("2026-12-13T18:00:00.000Z");
+  const service = await startThroughline({ dbPath: ":memory:", writer, reader, owner, routine, port: 0, now: () => date });
+  const base = { itemId: "reading-room", title: "Reading Room", kind: "project", tracked: true, source: "Owner note" };
+  try {
+    assert.equal((await request(service.url, "/api/overview", owner, "PUT", base)).status, 200);
+    date = new Date("2026-12-14T17:00:00.000Z");
+    await request(service.url, "/api/overview", owner, "PUT", { ...base, title: "Catalog" });
+    date = new Date("2026-12-14T18:00:00.000Z");
+    const restored = await (await request(service.url, "/api/overview", owner, "PUT", base)).json();
+    date = new Date("2026-12-14T19:00:00.000Z");
+    const retried = await (await request(service.url, "/api/overview", owner, "PUT", base)).json();
+    assert.deepEqual(retried, restored);
+
+    date = new Date("2026-12-15T18:00:00.000Z");
+    const response = await request(service.url, "/api/catch-ups", reader, "POST", { requestId: "overview-history" });
+    const catchUp = await response.json();
+    assert.deepEqual(
+      catchUp.memoryChanges.map(({ record }: { record: { title: string } }) => record.title),
+      ["Reading Room", "Catalog", "Reading Room"],
+    );
+  } finally {
+    await service.close();
   }
 });

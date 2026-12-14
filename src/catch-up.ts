@@ -34,18 +34,20 @@ export function createCatchUpStore(
   const find = database.prepare("SELECT snapshot FROM catch_up WHERE requestId = ?");
   const insert = database.prepare("INSERT INTO catch_up (requestId, through, snapshot) VALUES (?, ?, ?)");
 
-  function assemble(fromDate: number, throughDate: number) {
+  function assemble(requestId: string, fromDate: number, throughDate: number) {
     const from = new Date(fromDate).toISOString();
     const through = new Date(throughDate).toISOString();
-    const runs = activity.between(routine, from, through);
+    const timeWindow = { startInclusive: from, endExclusive: through };
+    const runs = activity.between(routine, timeWindow);
     const isRoutineSuccess = (run: (typeof runs)[number]) => run.outcome === "success" && !run.materialChange;
     const successes = runs.filter(isRoutineSuccess);
     const memoryChanges = [
-      ...recaps.changes(from, through),
-      ...proposals.changes(from, through),
+      ...recaps.changes(timeWindow),
+      ...proposals.changes(timeWindow),
     ].sort((a, b) => b.record.recordedAt.localeCompare(a.record.recordedAt));
 
     return {
+      requestId,
       window: {
         from, through,
         startDate: calendar.date(fromDate),
@@ -57,6 +59,7 @@ export function createCatchUpStore(
         count: successes.length,
         firstRecordedAt: successes[successes.length - 1].recordedAt,
         lastRecordedAt: successes[0].recordedAt,
+        runs: successes.map(({ runId, recordedAt, source }) => ({ runId, recordedAt, source })),
       }] : [],
       notableActivity: runs.filter((run) => !isRoutineSuccess(run)),
       memoryChanges,
@@ -70,7 +73,7 @@ export function createCatchUpStore(
       const last = latest.get() as { through: string } | undefined;
       const current = now().getTime();
       const lastDate = last ? Date.parse(last.through) : current - 7 * DAY_MS;
-      const report = assemble(lastDate, Math.max(current, lastDate));
+      const report = assemble(requestId, lastDate, Math.max(current, lastDate));
       insert.run(requestId, report.window.through, JSON.stringify(report));
       return { status: "created" as const, report };
     });

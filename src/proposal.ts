@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { TimeWindow } from "./calendar.ts";
 import { z } from "zod";
 import { itemId, memorySource } from "./recap.ts";
 
@@ -69,10 +70,10 @@ export function createProposalStore(database: DatabaseSync, now: () => Date) {
       if (existing.source !== source) return { status: "conflict" as const };
       return { status: "replayed" as const, commitment: existing };
     },
-    changes(from: string, through: string) {
+    changes({ startInclusive, endExclusive }: TimeWindow) {
       return [
-        ...(changedProposals.all(from, through) as Proposal[]).map((record) => ({ type: "proposal" as const, record })),
-        ...(changedCommitments.all(from, through) as Commitment[]).map((record) => ({ type: "commitment" as const, record })),
+        ...(changedProposals.all(startInclusive, endExclusive) as Proposal[]).map((record) => ({ type: "proposal" as const, record })),
+        ...(changedCommitments.all(startInclusive, endExclusive) as Commitment[]).map((record) => ({ type: "commitment" as const, record })),
       ];
     },
     list(id: string) {

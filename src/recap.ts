@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { TimeWindow } from "./calendar.ts";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { withWriteTransaction } from "./database.ts";
@@ -62,6 +63,37 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
       recordedAt TEXT NOT NULL
     ) STRICT;
 
+    CREATE TABLE IF NOT EXISTS overview_item_change (
+      itemId TEXT NOT NULL REFERENCES overview_item (itemId),
+      title TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      tracked INTEGER NOT NULL,
+      source TEXT NOT NULL,
+      recordedAt TEXT NOT NULL
+    ) STRICT;
+
+    CREATE INDEX IF NOT EXISTS overview_change_by_item ON overview_item_change (itemId);
+
+    INSERT INTO overview_item_change (itemId, title, kind, tracked, source, recordedAt)
+    SELECT i.itemId, i.title, i.kind, i.tracked, i.source, i.recordedAt
+    FROM overview_item i WHERE i.tracked = 1 AND NOT EXISTS (
+      SELECT 1 FROM overview_item_change h WHERE h.itemId = i.itemId
+    );
+
+    CREATE TRIGGER IF NOT EXISTS tracked_item_added
+    AFTER INSERT ON overview_item WHEN NEW.tracked = 1
+    BEGIN
+      INSERT INTO overview_item_change (itemId, title, kind, tracked, source, recordedAt)
+      VALUES (NEW.itemId, NEW.title, NEW.kind, NEW.tracked, NEW.source, NEW.recordedAt);
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS tracked_item_changed
+    AFTER UPDATE ON overview_item WHEN OLD.tracked = 1 OR NEW.tracked = 1
+    BEGIN
+      INSERT INTO overview_item_change (itemId, title, kind, tracked, source, recordedAt)
+      VALUES (NEW.itemId, NEW.title, NEW.kind, NEW.tracked, NEW.source, NEW.recordedAt);
+    END;
+
     CREATE TABLE IF NOT EXISTS recap (
       itemId TEXT NOT NULL REFERENCES overview_item (itemId),
       captureId TEXT NOT NULL,
@@ -91,13 +123,15 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
     VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (itemId) DO UPDATE SET title = excluded.title, kind = excluded.kind,
       tracked = excluded.tracked, source = excluded.source, recordedAt = excluded.recordedAt
+    WHERE overview_item.title <> excluded.title OR overview_item.kind <> excluded.kind
+      OR overview_item.tracked <> excluded.tracked OR overview_item.source <> excluded.source
     RETURNING *
   `);
   const trackedItems = database.prepare(`
     SELECT * FROM overview_item WHERE tracked = 1 ORDER BY title COLLATE NOCASE, itemId
   `);
   const latest = database.prepare("SELECT * FROM recap WHERE itemId = ? ORDER BY rowid DESC LIMIT 1");
-  const itemExists = database.prepare("SELECT 1 FROM overview_item WHERE itemId = ?");
+  const findItem = database.prepare("SELECT * FROM overview_item WHERE itemId = ?");
   const seedItem = database.prepare(`
     INSERT INTO overview_item (itemId, title, kind, tracked, source, recordedAt)
     VALUES (?, ?, ?, 0, ?, ?)
@@ -114,7 +148,7 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
   const findCorrection = database.prepare("SELECT supersedesCaptureId FROM recap_correction WHERE itemId = ? AND captureId = ?");
   const insertCorrection = database.prepare("INSERT INTO recap_correction (itemId, captureId, supersedesCaptureId) VALUES (?, ?, ?)");
   const changedRecaps = database.prepare("SELECT * FROM recap WHERE recordedAt >= ? AND recordedAt < ?");
-  const changedOverview = database.prepare("SELECT * FROM overview_item WHERE recordedAt >= ? AND recordedAt < ?");
+  const changedOverview = database.prepare("SELECT * FROM overview_item_change WHERE recordedAt >= ? AND recordedAt < ? ORDER BY rowid DESC");
   const history = database.prepare(`
     SELECT r.captureId, r.source, r.recordedAt, c.supersedesCaptureId
     FROM recap r
@@ -150,7 +184,8 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
   return {
     setItem(item: OverviewInput) {
       const { itemId, title, kind, tracked, source } = item;
-      const row = setItem.get(itemId, title, kind, Number(tracked), source, now().toISOString()) as OverviewRow;
+      const row = (setItem.get(itemId, title, kind, Number(tracked), source, now().toISOString())
+        ?? findItem.get(itemId)) as OverviewRow;
       return { ...row, tracked: Boolean(row.tracked) };
     },
     overview() {
@@ -160,7 +195,7 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
       return { items };
     },
     saveRecap({ newItem, ...entry }: RecapInput) {
-      if (itemExists.get(entry.itemId)) return persistRecap(entry);
+      if (findItem.get(entry.itemId)) return persistRecap(entry);
       if (!newItem) return { status: "unknown-item" as const };
 
       return withWriteTransaction(database, () => {
@@ -199,12 +234,12 @@ export function createRecapStore(database: DatabaseSync, now: () => Date) {
       });
     },
     getRecap,
-    changes(from: string, through: string) {
+    changes({ startInclusive, endExclusive }: TimeWindow) {
       return [
-        ...(changedRecaps.all(from, through) as RecapRow[]).map((row) => ({
+        ...(changedRecaps.all(startInclusive, endExclusive) as RecapRow[]).map((row) => ({
           type: "recap" as const, record: readRecap(row),
         })),
-        ...(changedOverview.all(from, through) as OverviewRow[]).map((row) => ({
+        ...(changedOverview.all(startInclusive, endExclusive) as OverviewRow[]).map((row) => ({
           type: "overview-item" as const, record: { ...row, tracked: Boolean(row.tracked) },
         })),
       ];
