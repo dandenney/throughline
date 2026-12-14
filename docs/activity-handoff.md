@@ -20,6 +20,8 @@ Run `npm ci` with Node.js 24 or later. Set these environment variables before st
 
 Generate each token independently with `openssl rand -hex 32`. The process listens on loopback. If the two agents run on different machines, use a private HTTPS endpoint or authenticated tunnel that forwards to that loopback port. Keep the database on persistent storage.
 
+For a service that starts with the Mac mini, follow the [Mac mini deployment guide](mac-mini.md).
+
 ## Record a Hermes run
 
 On the Hermes host, register the Throughline MCP endpoint with the writer token. If Throughline runs on the same machine, use the loopback URL.
