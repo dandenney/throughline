@@ -99,3 +99,5 @@ Cloudflare checks the service token headers. Throughline checks the separate rea
 ## Verify
 
 Run `npm run typecheck` and `npm test`. The integration tests use loopback and disposable storage to exercise restart persistence, credential scopes, retried runs, and the read from a fresh MCP client.
+
+For the upcoming-events connection, see [Side-by-Side setup](side-by-side.md).

@@ -1,6 +1,6 @@
 # Upcoming Side-by-Side events
 
-Throughline reads upcoming events from the PostgreSQL database that backs Side-by-Side. It uses the configured Throughline time zone to include today's events, future events, and date ranges still in progress. It retains the Side-by-Side planning status and uses the event URL when present, with the Upcoming page as the fallback source.
+Throughline reads upcoming events from the PostgreSQL database that backs Side-by-Side. It uses the configured Throughline time zone to include today's events, future events, and date ranges still in progress. It retains the Side-by-Side planning status, cites the Upcoming page, and returns the event link when Side-by-Side has one.
 
 ## Provision read access
 
@@ -26,9 +26,10 @@ Set its password through a secure administrator session, such as psql's `\passwo
 | Variable | Value |
 | --- | --- |
 | `THROUGHLINE_SIDE_BY_SIDE_DATABASE_URL` | The Postgres connection URL for the dedicated login |
-| `THROUGHLINE_SIDE_BY_SIDE_UPCOMING_URL` | The Side-by-Side Upcoming page URL, used when an event has no web link |
+| `THROUGHLINE_SIDE_BY_SIDE_UPCOMING_URL` | The Side-by-Side Upcoming page URL, used as the source reference |
+| `THROUGHLINE_SIDE_BY_SIDE_CA_FILE` | PEM file for the PostgreSQL server's CA when it requires a project-specific certificate |
 | `THROUGHLINE_TIME_ZONE` | The owner's calendar time zone, for example `America/Chicago` |
 
-Copy the database host and port from the Supabase Connect dialog. With the shared session pooler, use `throughline_events_reader.<project-ref>` as the username. With the direct connection, use `throughline_events_reader`. Throughline verifies the PostgreSQL server's TLS certificate. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres) · [node-postgres TLS](https://node-postgres.com/features/ssl)
+Copy the database host and port from the Supabase Connect dialog. With the shared session pooler, use `throughline_events_reader.<project-ref>` as the username. With the direct connection, use `throughline_events_reader` and download the project CA from Supabase to the configured CA file. Throughline verifies the PostgreSQL server's TLS certificate. [Supabase connection options](https://supabase.com/docs/guides/database/connecting-to-postgres) · [Supabase SSL enforcement](https://supabase.com/docs/guides/platform/ssl-enforcement)
 
 From a fresh authorized Codex chat, ask “What’s coming up in Side-by-Side, and what happened recently?” The `get_upcoming` tool reports the upcoming plans and recent Throughline Activity. It distinguishes an empty list from an unavailable source. The same result is available at `GET /api/upcoming`.

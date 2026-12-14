@@ -25,7 +25,7 @@ const fixtures = [
     endDate: "2026-12-12", status: "definitely", url: null,
   },
   {
-    id: "breakfast", title: "Breakfast with friends", startDate: "2026-12-14",
+    id: "breakfast", title: "  ", startDate: "2026-12-14",
     endDate: "2026-12-14", status: "definitely", url: "javascript:alert(1)",
   },
 ];
@@ -46,6 +46,7 @@ test("an authorized reader gets ongoing and future plans alongside recent Activi
       return fixtures;
     } },
   });
+  const fresh = new Client({ name: "fresh-reader", version: "0.1.0" });
   try {
     const response = await request(service.url, writer, "POST", "/api/activity", {
       routine: "daily-update", runId: "1", outcome: "success", source: "Hermes test run", summary: "Daily update complete",
@@ -57,7 +58,8 @@ test("an authorized reader gets ongoing and future plans alongside recent Activi
     assert.equal((await request(service.url, reader, "POST")).status, 405);
     const allowed = await request(service.url, reader);
     assert.equal(allowed.status, 200);
-    assert.deepEqual(await allowed.json(), {
+    const view = await allowed.json();
+    assert.deepEqual(view, {
       today: "2026-12-13",
       timeZone: "America/Chicago",
       sideBySide: {
@@ -65,21 +67,27 @@ test("an authorized reader gets ongoing and future plans alongside recent Activi
         events: [
           {
             id: "art-fair", title: "Winter art fair", startDate: "2026-12-12", endDate: "2026-12-13",
-            status: "tickets", source: { name: "Side-by-Side", url: "https://events.example.com/winter-art-fair" },
+            status: "tickets", eventUrl: "https://events.example.com/winter-art-fair", source: { name: "Side-by-Side", url: upcomingUrl },
           },
           {
-            id: "breakfast", title: "Breakfast with friends", startDate: "2026-12-14", endDate: "2026-12-14",
-            status: "definitely", source: { name: "Side-by-Side", url: upcomingUrl },
+            id: "breakfast", title: "Untitled", startDate: "2026-12-14", endDate: "2026-12-14",
+            status: "definitely", eventUrl: null, source: { name: "Side-by-Side", url: upcomingUrl },
           },
           {
             id: "possible-round", title: "Possible golf round", startDate: "2026-12-20", endDate: "2026-12-20",
-            status: "maybe", source: { name: "Side-by-Side", url: upcomingUrl },
+            status: "maybe", eventUrl: null, source: { name: "Side-by-Side", url: upcomingUrl },
           },
         ],
       },
       recentActivity: [recent],
     });
+    await fresh.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    const fromChat = await fresh.callTool({ name: "get_upcoming", arguments: {} });
+    assert.deepEqual(fromChat.structuredContent, view);
   } finally {
+    await fresh.close();
     await service.close();
   }
 });

@@ -31,17 +31,20 @@ export async function upcomingEvents(source: SideBySideSource | undefined, today
     const events = rows
       .filter(({ endDate }) => endDate >= today)
       .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.id.localeCompare(b.id))
-      .map(({ url, ...event }) => ({
-        ...event,
-        source: { name: "Side-by-Side", url: (url && eventWebUrl(url)) || upcomingUrl },
-      }));
+      .map(({ url, title, ...event }) => {
+        const eventUrl = url ? eventWebUrl(url) : null;
+        return {
+          ...event, title: title.replace(/\s+/g, " ").trim() || (eventUrl ? new URL(eventUrl).hostname : "Untitled"),
+          eventUrl, source: { name: "Side-by-Side", url: upcomingUrl },
+        };
+      });
     return { status: "available" as const, events };
   } catch {
     return { status: "unavailable" as const, reason: "source-error" as const };
   }
 }
 
-export function createSideBySideSource(databaseUrl: string, upcomingUrl: string) {
+export function createSideBySideSource(databaseUrl: string, upcomingUrl: string, ca?: string) {
   const connection = URL.parse(databaseUrl);
   if (
     !connection || !["postgres:", "postgresql:"].includes(connection.protocol)
@@ -59,7 +62,7 @@ export function createSideBySideSource(databaseUrl: string, upcomingUrl: string)
     database: decodeURIComponent(connection.pathname.slice(1)),
     user: decodeURIComponent(connection.username),
     password: decodeURIComponent(connection.password),
-    ssl: { rejectUnauthorized: true },
+    ssl: { rejectUnauthorized: true, ...(ca ? { ca } : {}) },
     max: 2,
     connectionTimeoutMillis: 3000,
     query_timeout: 5000,
@@ -76,12 +79,13 @@ export function createSideBySideSource(databaseUrl: string, upcomingUrl: string)
   return {
     upcomingUrl,
     async readUpcoming(today: string) {
+      // Bound retrieval to candidates that could still be in progress. The adapter
+      // validates dates and orders the final result for every source.
       const result = await pool.query(`
         SELECT id::text, title, to_char(start_date, 'YYYY-MM-DD') AS "startDate",
           to_char(end_date, 'YYYY-MM-DD') AS "endDate", status, url
         FROM public.upcoming_events
         WHERE end_date >= $1::date
-        ORDER BY start_date, id
       `, [today]);
       return result.rows;
     },
