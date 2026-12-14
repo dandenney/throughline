@@ -48,6 +48,34 @@ A script-based job can send the following JSON to `POST /api/activity` instead. 
 
 Use the configured routine name and a stable run ID from the scheduler for each execution. Outcomes are `success` or `failure`. Set `materialChange` to `true` for a meaningful change that should appear on its own in Catch-up. The source can be a URL to the run or a readable run reference. An accepted record includes its UTC recording time. Retrying the same payload for a run returns the original record. A different payload with the same run ID returns HTTP 409.
 
+### Hermes daily full backup on the Mac mini
+
+The script-only job uses [the backup reporter](../scripts/report-hermes-backup.py) and the routine `hermes-daily-backup`. Keep the checkout at `$HOME/Projects/throughline`. Set up `backup-writer.json` beside `service.env` with mode 0600. It contains only the writer token under `token` and the numeric loopback port under `port`. Refresh it when either setting changes. Never put credentials in the backup script or archive.
+
+In `~/.hermes/scripts/hermes-daily-backup.sh`, move the archive timestamp and cleanup trap to immediately after `umask 077`, replacing the original timestamp assignment and EXIT trap with this block.
+
+```bash
+stamp="$(date '+%Y%m%d-%H%M%S')"
+finish_backup() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if [[ -n "${log_file:-}" ]]; then rm -f "$log_file"; fi
+  local state="$HOME/Library/Application Support/Throughline"
+  python3 "$HOME/Projects/throughline/scripts/report-hermes-backup.py" \
+    "$state/backup-writer.json" "$stamp" "$status" 2>>"$state/backup-reporter.log"
+  exit "$status"
+}
+log_file=""
+trap finish_backup EXIT
+```
+
+Keep the archive name `hermes-backup-$stamp.zip` and the existing nonempty-file check. Successful runs stay silent. The hook preserves the backup exit status and logs reporting errors to `backup-reporter.log` in the service directory. It does not queue failed submissions. To retry a verified outcome, run the following from the checkout with the original local archive timestamp and exit status (zero for success). Identical retries reuse the first recording time. A failure may have no archive.
+
+```sh
+python3 scripts/report-hermes-backup.py "$HOME/Library/Application Support/Throughline/backup-writer.json" "$stamp" "$status"
+```
+
 ## Read from a fresh Codex chat
 
 Give the personal Codex process the reader token in its environment. Register the Streamable HTTP endpoint using the variable name:
