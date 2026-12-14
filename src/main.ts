@@ -2,16 +2,8 @@ import { mkdir } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { startThroughline } from "./server.ts";
 
-function requireToken(name: string) {
-  const token = process.env[name];
-  if (!token || !/^[A-Za-z0-9_-]{32,}$/.test(token)) {
-    throw new Error(`${name} must be a base64url token of at least 32 characters.`);
-  }
-  return token;
-}
-
-const writer = requireToken("THROUGHLINE_WRITER_TOKEN");
-const reader = requireToken("THROUGHLINE_READER_TOKEN");
+const writer = process.env.THROUGHLINE_WRITER_TOKEN ?? "";
+const reader = process.env.THROUGHLINE_READER_TOKEN ?? "";
 const routine = process.env.THROUGHLINE_ROUTINE?.trim();
 const port = Number(process.env.THROUGHLINE_PORT ?? 8787);
 if (!routine) throw new Error("Set THROUGHLINE_ROUTINE to the writer's assigned routine.");

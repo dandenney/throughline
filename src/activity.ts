@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 export const routineName = z.string().trim().min(1).max(100);
@@ -48,10 +49,11 @@ export function openActivityStore(path: string) {
       if (saved) return { status: "created" as const, activity: saved };
 
       const existing = find.get(routine, runId) as Activity;
-      if (existing.outcome !== outcome || existing.summary !== summary || existing.source !== source) {
+      const { recordedAt, ...savedEntry } = existing;
+      if (!isDeepStrictEqual(savedEntry, entry)) {
         return { status: "conflict" as const };
       }
-      return { status: "replayed" as const, activity: existing };
+      return { status: "replayed" as const, activity: { ...savedEntry, recordedAt } };
     },
     list(routine: string) {
       return { activity: recent.all(routine) as Activity[] };

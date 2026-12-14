@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { startThroughline } from "../src/server.ts";
 
-const writer = "test-writer";
-const reader = "test-reader";
+const writer = "test-writer-credential-000000000000";
+const reader = "test-reader-credential-000000000000";
 const routine = "daily-update";
 const activity = {
   routine,
