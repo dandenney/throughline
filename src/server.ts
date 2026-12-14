@@ -15,7 +15,8 @@ type Options = {
 };
 
 const MAX_BODY_BYTES = 24 * 1024;
-const activityOutcome = newActivity.omit({ routine: true });
+const RUN_CONFLICT = "This run already has a different Activity.";
+const recordActivityInput = newActivity.omit({ routine: true });
 
 function toolResult<T extends Record<string, unknown>>(result: T) {
   return { structuredContent: result, content: [{ type: "text" as const, text: JSON.stringify(result) }] };
@@ -99,14 +100,14 @@ export async function startThroughline(options: Options) {
       if (canWrite) {
         mcp.registerTool("record_activity", {
           description: "Record the actual outcome of a completed run of the assigned routine. Reuse the same runId for retries.",
-          inputSchema: activityOutcome,
+          inputSchema: recordActivityInput,
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (entry) => {
           const result = store.record({ ...entry, routine });
           if (result.status === "conflict") {
             return {
               isError: true,
-              content: [{ type: "text", text: "This run already has a different Activity." }],
+              content: [{ type: "text", text: RUN_CONFLICT }],
             };
           }
           return toolResult({ activity: result.activity });
@@ -145,7 +146,7 @@ export async function startThroughline(options: Options) {
 
       const result = store.record(input.data);
       if (result.status === "conflict") {
-        send(response, 409, { error: "This run already has a different Activity." });
+        send(response, 409, { error: RUN_CONFLICT });
         return;
       }
       send(response, result.status === "created" ? 201 : 200, result.activity);
