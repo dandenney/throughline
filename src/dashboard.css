@@ -83,3 +83,9 @@ button { min-height: 2.75rem; border: 1px solid var(--accent); border-radius: .4
 .exercise-totals dd { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .exercise-check-in { display: grid; gap: .65rem; border-top: 1px solid var(--border); padding-block: .75rem; }
 .exercise-check-in ol { display: grid; gap: .65rem; padding-left: 1.5rem; }
+.dashboard-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: 2rem; }
+.dashboard-heading h1 { margin: 0; }
+.catch-up > h1 { margin-block: .5rem 1rem; }
+.catch-up-window { color: var(--muted); }
+.catch-up section { margin-top: 1.5rem; }
+.catch-up .run { overflow-wrap: anywhere; }

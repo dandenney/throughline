@@ -132,11 +132,11 @@ test("the owner can add and put away a project with no Recap, then restore it", 
 });
 
 async function dashboardBrowser(t: import("node:test").TestContext, {
-  path = "/dashboard/projects", timeZone = "UTC", now = "2026-12-14T08:00:00Z",
+  path = "/dashboard/projects", timeZone = "UTC", now = () => new Date("2026-12-14T08:00:00Z"),
 } = {}) {
   const service = await startThroughline({
     dbPath: ":memory:", port: 0, writer, reader, owner, routine: "daily-update",
-    timeZone, now: () => new Date(now),
+    timeZone, now,
   });
   t.after(() => service.close());
   const signIn = await fetch(new URL("/dashboard/sign-in", service.url), {
@@ -220,7 +220,7 @@ test("Activity can point to a put-away project or be attached later by the owner
 test("the owner reviews and corrects weekly exercise check-ins shared with chat", async (t) => {
   const { url, view, post } = await dashboardBrowser(t, {
     path: "/dashboard",
-    timeZone: "America/Los_Angeles", now: "2026-12-14T02:00:00Z",
+    timeZone: "America/Los_Angeles", now: () => new Date("2026-12-14T02:00:00Z"),
   });
   const log = (body: object) => fetch(new URL("/api/exercises/check-ins", url), {
     method: "POST", headers: { authorization: `Bearer ${owner}` }, body: JSON.stringify(body),
@@ -242,14 +242,15 @@ test("the owner reviews and corrects weekly exercise check-ins shared with chat"
   const versionId = html.match(/name="versionId" value="([^"]+)"/)?.[1];
   assert.ok(versionId);
   const correction = {
-    checkInId: "push", versionId, supersedesVersionId: "initial", pushups: "17", situps: "",
+    action: "correct-exercise", checkInId: "push", versionId, supersedesVersionId: "initial", pushups: "17", situps: "",
     source: "Recounted from log",
   };
   assert.equal((await post(correction, "")).headers.get("location"), "/dashboard/sign-in");
   assert.equal((await post(correction, undefined, "https://other.example")).status, 403);
   assert.equal((await post({ ...correction, pushups: "-1" })).status, 400);
   assert.equal((await post(correction)).status, 303);
-  assert.equal((await post(correction)).status, 303);
+  const { action, ...earlierForm } = correction;
+  assert.equal((await post(earlierForm)).status, 303);
   assert.equal((await post({ ...correction, versionId: "stale" })).status, 409);
   html = await view();
   assert.match(html, /<dt>Pushups<\/dt><dd>17<\/dd>/);
@@ -265,6 +266,97 @@ test("the owner reviews and corrects weekly exercise check-ins shared with chat"
     const history = await chat.callTool({ name: "get_exercise_history", arguments: { checkInId: "push" } });
     const { versions } = history.structuredContent as { versions: { pushups: number; situps: number | null }[] };
     assert.deepEqual(versions.map(({ pushups, situps }) => [pushups, situps]), [[17, null], [10, null]]);
+  } finally {
+    await chat.close();
+  }
+});
+
+test("explicit dashboard and chat Catch-ups share a cutoff across ordinary reads and captures", async (t) => {
+  const browserCutoff = "2026-12-14T02:00:00.000Z";
+  const chatCutoff = "2026-12-14T04:00:00.000Z";
+  let now = new Date("2026-12-13T22:00:00Z");
+  const { url, view, post } = await dashboardBrowser(t, {
+    path: "/dashboard", timeZone: "America/Los_Angeles", now: () => now,
+  });
+  async function write(path: string, token: string, body: object, method = "POST") {
+    const response = await fetch(new URL(path, url), {
+      method, headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+    });
+    assert.ok(response.ok, `Write to ${path} returned ${response.status}`);
+  }
+  const run = (runId: string, outcome = "success", materialChange = false) => write("/api/activity", writer, {
+    routine: "daily-update", runId, outcome, materialChange, summary: runId, source: `https://example.com/${runId}`,
+  });
+  const requestFrom = (html: string) => {
+    assert.match(html, /<button[^>]*value="catch-up"[^>]*>Catch up<\/button>/);
+    const requestId = html.match(/name="requestId" value="([^"]+)"/)?.[1];
+    assert.ok(requestId);
+    return { action: "catch-up", requestId };
+  };
+
+  await write("/api/overview", owner, {
+    itemId: "field-notes", kind: "project", title: "Field notes", tracked: true, source: "Project notebook",
+  }, "PUT");
+  await view();
+  await run("routine-one");
+  await run("routine-two");
+  await run("failed-backup", "failure");
+  await run("changed-backup", "success", true);
+  await write("/api/recaps", owner, {
+    itemId: "field-notes", captureId: "field-notes-1", currentState: "Draft ready", nextStep: "Send to review",
+    unresolved: [], source: "https://example.com/recap-note",
+  });
+
+  await write("/api/proposals", owner, {
+    itemId: "field-notes", proposalId: "share-notes", text: "Share the field notes", source: "Planning notes",
+  });
+  await write("/api/commitments", owner, {
+    itemId: "field-notes", proposalId: "share-notes", source: "Owner approval",
+  });
+
+  now = new Date(browserCutoff);
+  const firstRequest = requestFrom(await view());
+  assert.equal((await post(firstRequest, "")).headers.get("location"), "/dashboard/sign-in");
+  assert.equal((await post(firstRequest, undefined, "https://other.example")).status, 403);
+  assert.equal((await post({ action: "catch-up" })).status, 400);
+  const firstResponse = await post(firstRequest);
+  assert.equal(firstResponse.status, 200);
+  const report = await firstResponse.text();
+  assert.match(report, /2026-12-06[\s\S]*2026-12-13[\s\S]*America\/Los_Angeles/);
+  assert.match(report, /<summary>2 successful runs[\s\S]*routine-one/);
+  assert.match(report, /Failed<\/span>[\s\S]*failed-backup/);
+  assert.match(report, /Succeeded · Material change<\/span>[\s\S]*changed-backup/);
+  assert.match(report, /Supporting records[\s\S]*Send to review[\s\S]*href="https:\/\/example\.com\/recap-note"/);
+  assert.match(report, /Overview item · field-notes[\s\S]*Project notebook/);
+  assert.match(report, /Proposal · field-notes[\s\S]*Share the field notes[\s\S]*Planning notes/);
+  assert.match(report, /Commitment · field-notes[\s\S]*Adopted Proposal share-notes[\s\S]*Owner approval/);
+
+  const chat = new Client({ name: "catch-up-continuity", version: "0.1.0" });
+  try {
+    await chat.connect(new StreamableHTTPClientTransport(new URL("/mcp", url), {
+      requestInit: { headers: { authorization: `Bearer ${reader}` } },
+    }));
+    now = new Date("2026-12-14T03:00:00Z");
+    await run("browser-to-chat");
+    await view();
+    await chat.callTool({ name: "get_overview" });
+    await chat.callTool({ name: "get_recap", arguments: { itemId: "field-notes" } });
+    now = new Date(chatCutoff);
+    const next = await chat.callTool({ name: "catch_up", arguments: {} });
+    const { window, routineSuccesses } = next.structuredContent as {
+      window: { from: string; through: string }; routineSuccesses: { runs: { runId: string }[] }[];
+    };
+    assert.equal(window.from, browserCutoff);
+    assert.equal(window.through, chatCutoff);
+    assert.deepEqual(routineSuccesses.flatMap(({ runs }) => runs.map(({ runId }) => runId)), ["browser-to-chat"]);
+
+    await run("chat-to-browser", "failure");
+    now = new Date("2026-12-14T05:00:00Z");
+    assert.equal(await (await post(firstRequest)).text(), report);
+    const last = await (await post(requestFrom(await view()))).text();
+    assert.match(last, new RegExp(`datetime="${chatCutoff}"`));
+    assert.match(last, /chat-to-browser/);
+    assert.doesNotMatch(last, /browser-to-chat|failed-backup|recap-note/);
   } finally {
     await chat.close();
   }

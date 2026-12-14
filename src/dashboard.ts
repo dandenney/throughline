@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { activityRunId, isRoutineSuccess } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
-import { readRequestBody, rejectMethod, send } from "./protocol.ts";
-
+import { catchUpInput } from "./catch-up.ts";
+import type { createCatchUpStore } from "./catch-up.ts";
 import { exerciseCorrectionInput } from "./exercise.ts";
 import type { createExerciseStore } from "./exercise.ts";
 import { EXERCISE_WRITE_ERRORS } from "./exercise-endpoints.ts";
+import { readRequestBody, rejectMethod, send } from "./protocol.ts";
 import { itemId, itemTitle, itemTitleLimit, recapInput, recapLimits } from "./recap.ts";
 import type { createRecapStore } from "./recap.ts";
 
@@ -31,6 +32,8 @@ export const dashboardPaths = [dashboardPath, signInPath, signOutPath, projectPa
 type ActivityStore = ReturnType<typeof createActivityStore>;
 type Activity = ReturnType<ActivityStore["list"]>["activity"][number];
 
+type CatchUp = ReturnType<typeof createCatchUpStore>;
+type CatchUpReport = ReturnType<CatchUp>["report"];
 type Exercises = ReturnType<typeof createExerciseStore>;
 type ExerciseProgress = ReturnType<Exercises["progress"]>;
 type CheckIn = ExerciseProgress["checkIns"][number];
@@ -197,7 +200,7 @@ function exerciseSection(exercises: Exercises, time: (iso: string) => string) {
                 <label>Pushups <input type="number" name="pushups" min="0" step="1" value="${entry.pushups ?? ""}"></label>
                 <label>Situps <input type="number" name="situps" min="0" step="1" value="${entry.situps ?? ""}"></label>
                 <label>Source <input name="source" required maxlength="${recapLimits.source}"></label>
-                <button type="submit">Save correction</button>
+                <button type="submit" name="action" value="correct-exercise">Save correction</button>
               </form>
             </details>
             ${previous.length ? `<details><summary>Previous versions</summary>
@@ -234,6 +237,90 @@ function correctExercise(response: ServerResponse, form: URLSearchParams, exerci
   return error(failure.status, failure.error);
 }
 
+function timeRenderer(timeZone: string) {
+  const timestamp = new Intl.DateTimeFormat("en-US", {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    timeZoneName: "short", timeZone,
+  });
+  return (iso: string) => `<time datetime="${escape(iso)}">${escape(timestamp.format(new Date(iso)))}</time>`;
+}
+
+function activityRun(entry: Activity, time: ReturnType<typeof timeRenderer>, additionalFields = "", controls = "") {
+  const outcome = entry.outcome === "failure" ? "Failed" : "Succeeded";
+  const label = entry.materialChange ? `${outcome} · Material change` : outcome;
+  return `<li class="run">
+    <div class="run-heading"><span class="outcome ${entry.outcome}">${label}</span>${time(entry.recordedAt)}</div>
+    <p>${escape(entry.summary)}</p>
+    <dl><dt>Source</dt><dd>${sourceReference(entry.source)}</dd>${additionalFields}</dl>
+    ${controls}
+  </li>`;
+}
+
+function successfulRunsLabel(count: number) {
+  return count === 1 ? "1 successful run" : `${count} successful runs`;
+}
+
+function topbar() {
+  return `<header class="topbar">
+  <div class="bar-content">
+    <span class="brand">Throughline</span>
+    <form action="${signOutPath}" method="post"><button class="quiet-button" type="submit">Sign out</button></form>
+  </div>
+</header>`;
+}
+
+function catchUpPage(response: ServerResponse, report: CatchUpReport) {
+  const { window, routineSuccesses, notableActivity, memoryChanges } = report;
+  const time = timeRenderer(window.timeZone);
+  const activity = [
+    ...routineSuccesses.map(({ count, routine, runs }) => `<li class="run"><details>
+      <summary>${successfulRunsLabel(count)} <span class="routine">${escape(routine)}</span></summary>
+      <ul>${runs.map((run) => `<li class="run">
+        <div class="run-heading"><strong>${escape(run.runId)}</strong>${time(run.recordedAt)}</div>
+        <dl><dt>Source</dt><dd>${sourceReference(run.source)}</dd></dl>
+      </li>`).join("")}</ul>
+    </details></li>`),
+    ...notableActivity.map((entry) => activityRun(entry, time, `
+      <dt>Routine</dt><dd>${escape(entry.routine)}</dd><dt>Run</dt><dd>${escape(entry.runId)}</dd>
+      ${entry.itemId ? `<dt>Project</dt><dd>${escape(entry.itemId)}</dd>` : ""}`)),
+  ];
+  const supporting = memoryChanges.map((change) => {
+    const { record } = change;
+    const item = (heading: string, details: string) => `<li class="run">
+      <h3>${heading} · ${escape(record.itemId)}</h3>${details}
+    </li>`;
+    const source = () => `<dl class="recap"><dt>Recorded</dt><dd>${time(record.recordedAt)}</dd>
+      <dt>Source</dt><dd>${sourceReference(record.source)}</dd></dl>`;
+    switch (change.type) {
+      case "recap":
+        return item("Recap", recapContent(change.record, time));
+      case "overview-item":
+        return item("Overview item", `<p>${escape(change.record.title)} · ${escape(change.record.kind)} ·
+          ${change.record.tracked ? "Selected" : "Put away"}</p>${source()}`);
+      case "proposal":
+        return item("Proposal", `<p>${escape(change.record.text)}</p>${source()}`);
+      case "commitment":
+        return item("Commitment", `<p>Adopted Proposal ${escape(change.record.proposalId)}</p>${source()}`);
+    }
+  });
+
+  page(response, 200, "Catch-up", `${topbar()}
+<main class="dashboard catch-up">
+  <a href="${dashboardPath}">Back to dashboard</a>
+  <h1>Catch-up</h1>
+  <p>${escape(window.startDate)} to ${escape(window.endDate)} · ${escape(window.timeZone)}</p>
+  <p class="catch-up-window">From ${time(window.from)} until ${time(window.through)}</p>
+  <section aria-labelledby="catch-up-activity">
+    <h2 id="catch-up-activity">Activity</h2>
+    <div class="panel">${activity.length ? `<ul class="feed">${activity.join("")}</ul>` : '<p class="empty">No Activity in this window.</p>'}</div>
+  </section>
+  <section aria-labelledby="catch-up-supporting">
+    <h2 id="catch-up-supporting">Supporting records</h2>
+    <div class="panel">${supporting.length ? `<ul class="feed">${supporting.join("")}</ul>` : '<p class="empty">No supporting records changed in this window.</p>'}</div>
+  </section>
+</main>`);
+}
+
 function dashboardPage(
   response: ServerResponse,
   store: ActivityStore,
@@ -242,11 +329,7 @@ function dashboardPage(
   exercises: Exercises,
   timeZone: string,
 ) {
-  const timestamp = new Intl.DateTimeFormat("en-US", {
-    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
-    timeZoneName: "short", timeZone,
-  });
-  const time = (iso: string) => `<time datetime="${escape(iso)}">${escape(timestamp.format(new Date(iso)))}</time>`;
+  const time = timeRenderer(timeZone);
   const activity = store.list(routine).activity;
   const successes = activity.filter(isRoutineSuccess);
   const projectsById = new Map(projects.map((project) => [project.itemId, project]));
@@ -255,29 +338,22 @@ function dashboardPage(
   ).join("");
   const run = (entry: Activity, association = true) => {
     const project = entry.itemId ? projectsById.get(entry.itemId) : undefined;
-    const outcome = entry.outcome === "failure" ? "Failed" : "Succeeded";
-    const label = entry.materialChange ? `${outcome} · Material change` : outcome;
-    return `<li class="run">
-      <div class="run-heading"><span class="outcome ${entry.outcome}">${label}</span>${time(entry.recordedAt)}</div>
-      <p>${escape(entry.summary)}</p>
-      <dl><dt>Source</dt><dd>${sourceReference(entry.source)}</dd>
-        ${association ? `<dt>Project</dt><dd>${project?.tracked
-          ? `<a href="#project-${escape(project.itemId)}">${escape(project.title)}</a>`
-          : escape(project?.title ?? entry.itemId ?? "Unmatched")}</dd>` : ""}
-      </dl>
-      ${association && !entry.itemId && options ? `<form class="activity-attach" action="${projectPath}" method="post">
-        <input type="hidden" name="runId" value="${escape(entry.runId)}">
-        <label>Attach to project <select name="itemId" required>
-          <option value="">Choose a project</option>${options}
-        </select></label>
-        <button class="quiet-button" name="action" value="attach">Attach</button>
-      </form>` : ""}
-    </li>`;
+    const projectFields = association ? `<dt>Project</dt><dd>${project?.tracked
+      ? `<a href="#project-${escape(project.itemId)}">${escape(project.title)}</a>`
+      : escape(project?.title ?? entry.itemId ?? "Unmatched")}</dd>` : "";
+    const controls = association && !entry.itemId && options ? `<form class="activity-attach" action="${projectPath}" method="post">
+      <input type="hidden" name="runId" value="${escape(entry.runId)}">
+      <label>Attach to project <select name="itemId" required>
+        <option value="">Choose a project</option>${options}
+      </select></label>
+      <button class="quiet-button" name="action" value="attach">Attach</button>
+    </form>` : "";
+    return activityRun(entry, time, projectFields, controls);
   };
   const feed = activity.flatMap((entry) => {
     if (!isRoutineSuccess(entry)) return run(entry);
     if (entry !== successes[0]) return [];
-    const label = successes.length === 1 ? "1 successful run" : `${successes.length} successful runs`;
+    const label = successfulRunsLabel(successes.length);
     return `<li class="run"><details>
       <summary>${label} <span class="routine">${escape(entry.routine)}</span></summary>
       <ul>${successes.map((success) => run(success)).join("")}</ul>
@@ -291,15 +367,15 @@ function dashboardPage(
     </details>`;
   };
 
-  page(response, 200, "Dashboard", `
-<header class="topbar">
-  <div class="bar-content">
-    <span class="brand">Throughline</span>
-    <form action="${signOutPath}" method="post"><button class="quiet-button" type="submit">Sign out</button></form>
-  </div>
-</header>
+  page(response, 200, "Dashboard", `${topbar()}
 <main class="dashboard">
-  <h1>Dashboard</h1>
+  <div class="dashboard-heading">
+    <h1>Dashboard</h1>
+    <form action="${dashboardPath}" method="post">
+      <input type="hidden" name="requestId" value="${randomUUID()}">
+      <button type="submit" name="action" value="catch-up">Catch up</button>
+    </form>
+  </div>
   ${projectSection(projects, time, related)}
   ${exerciseSection(exercises, time)}
   <div class="dashboard-grid">
@@ -334,7 +410,7 @@ async function readForm(request: IncomingMessage, response: ServerResponse, limi
 }
 
 export function createDashboard({
-  origin, authenticate, activity, routine, recaps, exercises, timeZone, now,
+  origin, authenticate, activity, routine, recaps, exercises, catchUp, timeZone, now,
 }: {
   origin: string | undefined;
   authenticate: (token: string) => boolean;
@@ -342,6 +418,7 @@ export function createDashboard({
   routine: string;
   recaps: Recaps;
   exercises: Exercises;
+  catchUp: CatchUp;
   timeZone: string;
   now: () => Date;
 }) {
@@ -381,7 +458,15 @@ export function createDashboard({
     const form = await readForm(request, response, path === projectPath ? 192 * 1024 : 16 * 1024);
     if (!form) return;
     if (ownerAction && (sessions.get(id) ?? 0) <= now().getTime()) return redirect(response, signInPath);
-    if (path === dashboardPath) return correctExercise(response, form, exercises);
+    if (path === dashboardPath) {
+      const action = form.get("action");
+      if (action === "correct-exercise" || action === null) return correctExercise(response, form, exercises);
+      if (action === "catch-up") {
+        const input = catchUpInput.safeParse({ requestId: form.get("requestId") });
+        if (input.success) return catchUpPage(response, catchUp(input.data.requestId).report);
+      }
+      return dashboardError(response, 400, "Dashboard action", "Open the dashboard and try again.");
+    }
     if (path === projectPath) {
       if (form.get("action") === "attach") {
         const run = activityRunId.safeParse(form.get("runId"));
@@ -408,11 +493,11 @@ function projectError(response: ServerResponse, status: number, message: string)
 
 function dashboardError(
   response: ServerResponse, status: number, title: string, message: string,
-  back: { section: string; label: string },
+  back: { section?: string; label: string } = { label: "Back to dashboard" },
 ) {
   page(response, status, title, `<main class="sign-in">
     <h1>${escape(title)}</h1><p class="error" role="alert">${escape(message)}</p>
-    <a href="${dashboardPath}#${escape(back.section)}">${escape(back.label)}</a>
+    <a href="${dashboardPath}${back.section ? `#${escape(back.section)}` : ""}">${escape(back.label)}</a>
   </main>`);
 }
 
