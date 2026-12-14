@@ -5,10 +5,13 @@ import type { AddressInfo } from "node:net";
 import { DatabaseSync } from "node:sqlite";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { infer as Infer, ZodType } from "zod";
+import type { infer as Infer } from "zod";
 import { calendarDay, createCalendar } from "./calendar.ts";
 import { catchUpInput, createCatchUpStore } from "./catch-up.ts";
 import { withWriteTransaction } from "./database.ts";
+import { createExerciseStore } from "./exercise.ts";
+import { createExerciseEndpoints, exercisePaths } from "./exercise-endpoints.ts";
+import { readBody, rejectMethod, send, toolError, toolResult } from "./protocol.ts";
 import { createActivityStore, newActivity, routineName } from "./activity.ts";
 import { commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput } from "./recap.ts";
@@ -31,7 +34,6 @@ type Options = {
   sideBySide?: SideBySideSource;
 };
 
-const MAX_BODY_BYTES = 24 * 1024;
 const MAX_RECAP_BODY_BYTES = 96 * 1024;
 const CORRECTION_ERRORS = {
   "unknown-recap": { status: 404, error: "The Recap to correct was not found." },
@@ -53,56 +55,8 @@ const UNKNOWN_ITEM = "Provide the title and kind in newItem for a Recap about a 
 const recordActivityInput = newActivity.omit({ routine: true });
 const scopedProposalInput = proposalInput.omit({ itemId: true });
 
-function toolResult<T extends Record<string, unknown>>(result: T) {
-  return { structuredContent: result, content: [{ type: "text" as const, text: JSON.stringify(result) }] };
-}
-
-function toolError(message: string) {
-  return { isError: true, content: [{ type: "text" as const, text: message }] };
-}
-
-function send(response: ServerResponse, status: number, body: unknown) {
-  response.writeHead(status, {
-    "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
-  });
-  response.end(JSON.stringify(body));
-}
-
 function hash(secret: string) {
   return createHash("sha256").update(secret).digest();
-}
-
-async function readInput<T>(request: IncomingMessage, schema: ZodType<T>, invalidMessage: string, maxBytes: number) {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  // Keep the connection open long enough to send a 413 before closing it.
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    size += chunk.length;
-    if (size > maxBytes) return { status: 413, error: "Request body is too large." } as const;
-    chunks.push(chunk);
-  }
-
-  try {
-    const result = schema.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
-    if (result.success) return { status: 200, data: result.data } as const;
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-  }
-
-  return { status: 400, error: invalidMessage } as const;
-}
-
-async function readBody<T>(request: IncomingMessage, response: ServerResponse, schema: ZodType<T>, invalidMessage: string, maxBytes = MAX_BODY_BYTES) {
-  const input = await readInput(request, schema, invalidMessage, maxBytes);
-  if (input.status === 200) return input.data;
-  if (input.status === 413) response.setHeader("connection", "close");
-  send(response, input.status, { error: input.error });
-}
-
-function rejectMethod(response: ServerResponse, allow: string) {
-  response.setHeader("allow", allow);
-  send(response, 405, { error: "Method not allowed." });
 }
 
 function canReadMemory(role: Role) {
@@ -131,7 +85,7 @@ export async function startThroughline(options: Options) {
   const now = options.now ?? (() => new Date());
   const database = new DatabaseSync(options.dbPath);
 
-  const { activity, recaps, proposals, catchUp } = (() => {
+  const { activity, recaps, proposals, exercises, catchUp } = (() => {
     try {
       database.exec("PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;");
       return withWriteTransaction(database, () => {
@@ -140,13 +94,15 @@ export async function startThroughline(options: Options) {
           recaps: createRecapStore(database, now),
           proposals: createProposalStore(database, now),
         };
-        return { ...stores, catchUp: createCatchUpStore(database, stores, routine, now, calendar) };
+        return { ...stores, exercises: createExerciseStore(database, now, calendar), catchUp: createCatchUpStore(database, stores, routine, now, calendar) };
       });
     } catch (error) {
       database.close();
       throw error;
     }
   })();
+
+  const exerciseEndpoints = createExerciseEndpoints(exercises);
 
   async function upcomingView() {
     const today = calendar.date(now().getTime());
@@ -280,7 +236,7 @@ export async function startThroughline(options: Options) {
 
   async function handle(request: IncomingMessage, response: ServerResponse) {
     const url = new URL(request.url ?? "/", "http://localhost");
-    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/api/upcoming", "/mcp"].includes(url.pathname)) {
+    if (!["/api/activity", "/api/overview", "/api/recaps", "/api/recaps/corrections", "/api/recaps/history", "/api/proposals", "/api/commitments", "/api/catch-ups", "/api/upcoming", "/mcp", ...exercisePaths].includes(url.pathname)) {
       send(response, 404, { error: "Unknown endpoint." });
       return;
     }
@@ -329,6 +285,7 @@ export async function startThroughline(options: Options) {
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
         }, (input) => saveProposalTool({ ...input, itemId: proposalItemId }));
       } else if (canReadMemory(role)) {
+        exerciseEndpoints.register(mcp, isOwner);
         mcp.registerTool("get_upcoming", {
           description: "Show upcoming and ongoing Side-by-Side plans alongside recent Throughline Activity. Give event dates and planning statuses. Link to each event when available, cite Side-by-Side as the source, and use localDate when stating the date of an Activity. An unavailable source means the upcoming schedule could not be checked.",
           annotations: { readOnlyHint: true, openWorldHint: false },
@@ -413,6 +370,10 @@ export async function startThroughline(options: Options) {
         await mcp.close();
       }
       return;
+    }
+
+    if (exercisePaths.includes(url.pathname)) {
+      return exerciseEndpoints.handle(request, response, url, canReadMemory(role), isOwner);
     }
 
     if (url.pathname === "/api/upcoming") {
