@@ -11,6 +11,8 @@ Run `npm ci` with Node.js 24 or later. Set these environment variables before st
 | `THROUGHLINE_WRITER_TOKEN` | Token for the Hermes job |
 | `THROUGHLINE_READER_TOKEN` | Separate token for the personal Codex reader |
 | `THROUGHLINE_OWNER_TOKEN` | Optional separate token for saving Recaps and managing the overview |
+| `THROUGHLINE_PROPOSAL_TOKEN` | Optional token for an agent that can save Proposals for one item |
+| `THROUGHLINE_PROPOSAL_ITEM` | Existing item ID granted to that Proposal writer |
 | `THROUGHLINE_ROUTINE` | Name of the routine the writer can record |
 | `THROUGHLINE_PORT` | Loopback port, default `8787` |
 | `THROUGHLINE_DB_PATH` | SQLite file, default `.throughline/activity.sqlite` |
@@ -61,6 +63,12 @@ Configure the owner token to enable Recap writes. In a trusted owner chat, conne
 Give the owner chat the item, current state, unresolved work, where to resume, and a shareable source. The source can be a link you choose to share or a readable reference such as “owner's manual recap.” Throughline saves the supplied reference as text. A new item stays out of the overview until you ask to track it. The chat uses `save_recap` to save the Recap and `set_overview_item` to manage what appears in the overview.
 
 In a fresh reader chat, ask “What’s in the air?” or “Where should I pick up on this project?” The `get_overview` and `get_recap` tools include sources and recording times. Ask the owner chat to put an item away to remove it from the overview while keeping its saved Recaps.
+
+## Review ideas and correct a Recap
+
+Give a Proposal writer its own bearer token and assign it one existing item ID. Its `save_proposal` tool records an idea and its source for that item. In the owner chat, ask to see an item's Proposals and explicitly adopt the selected idea to save a Commitment. The `get_proposals` read tool shows both records, with separate sources and recording times.
+
+To correct a Recap, tell the owner chat what changed and where the correction came from. The chat reads the current Recap and passes its capture ID to `correct_recap`. Throughline returns the corrected Recap as current and includes the earlier capture ID under `supersedesCaptureId`. Ask a later chat what it used and what the previous version said. It can inspect either version with `get_recap`.
 
 ## Read from outside the home network
 

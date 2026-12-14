@@ -4,7 +4,7 @@ import { z } from "zod";
 
 const itemTitle = z.string().trim().min(1).max(200);
 const itemKind = z.enum(["project", "routine", "possibility"]);
-const source = z.string().trim().min(1).max(1000);
+export const memorySource = z.string().trim().min(1).max(1000);
 export const itemId = z.string().trim().max(100).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 
 export const overviewItemInput = z.strictObject({
@@ -12,26 +12,40 @@ export const overviewItemInput = z.strictObject({
   title: itemTitle,
   kind: itemKind,
   tracked: z.boolean(),
-  source,
+  source: memorySource,
 });
 
-export const recapInput = z.strictObject({
-  itemId,
-  captureId: z.string().trim().min(1).max(200),
-  newItem: z.strictObject({ title: itemTitle, kind: itemKind }).optional(),
+export const captureId = z.string().trim().min(1).max(200);
+const recapState = z.strictObject({
   currentState: z.string().trim().min(1).max(4000),
   unresolved: z.array(z.string().trim().min(1).max(500)).max(12),
   nextStep: z.string().trim().min(1).max(1000),
-  source,
+});
+export const recapInput = recapState.extend({
+  itemId,
+  captureId,
+  newItem: z.strictObject({ title: itemTitle, kind: itemKind }).optional(),
+  source: memorySource,
+});
+export const correctionInput = z.strictObject({
+  itemId,
+  captureId,
+  supersedesCaptureId: captureId,
+  changes: recapState.partial().refine(
+    ({ currentState, unresolved, nextStep }) => currentState !== undefined || unresolved !== undefined || nextStep !== undefined,
+    { message: "Change at least one Recap field." },
+  ),
+  source: memorySource,
 });
 
 type OverviewInput = z.infer<typeof overviewItemInput>;
 type RecapInput = z.infer<typeof recapInput>;
+type CorrectionInput = z.infer<typeof correctionInput>;
 type RecapEntry = Omit<RecapInput, "newItem">;
 type OverviewRow = Omit<OverviewInput, "tracked"> & { tracked: number; recordedAt: string };
 type RecapRow = Omit<RecapEntry, "unresolved"> & { unresolved: string; recordedAt: string };
 
-function readRecap(row: RecapRow) {
+function decodeRecap(row: RecapRow) {
   return { ...row, unresolved: JSON.parse(row.unresolved) as string[] };
 }
 
@@ -58,6 +72,16 @@ export function createRecapStore(database: DatabaseSync) {
     ) STRICT;
 
     CREATE INDEX IF NOT EXISTS recap_by_item ON recap (itemId);
+
+    CREATE TABLE IF NOT EXISTS recap_correction (
+      itemId TEXT NOT NULL,
+      captureId TEXT NOT NULL,
+      supersedesCaptureId TEXT NOT NULL,
+      PRIMARY KEY (itemId, captureId),
+      FOREIGN KEY (itemId, captureId) REFERENCES recap (itemId, captureId),
+      FOREIGN KEY (itemId, supersedesCaptureId) REFERENCES recap (itemId, captureId),
+      CHECK (captureId <> supersedesCaptureId)
+    ) STRICT;
   `);
 
   const setItem = database.prepare(`
@@ -85,9 +109,29 @@ export function createRecapStore(database: DatabaseSync) {
   `);
   const find = database.prepare("SELECT * FROM recap WHERE itemId = ? AND captureId = ?");
 
-  function latestRecap(id: string) {
-    const row = latest.get(id) as RecapRow | undefined;
+  const findCorrection = database.prepare("SELECT supersedesCaptureId FROM recap_correction WHERE itemId = ? AND captureId = ?");
+  const insertCorrection = database.prepare("INSERT INTO recap_correction (itemId, captureId, supersedesCaptureId) VALUES (?, ?, ?)");
+
+  function readRecap(row: RecapRow) {
+    const lineage = findCorrection.get(row.itemId, row.captureId) as { supersedesCaptureId: string } | undefined;
+    return { ...decodeRecap(row), ...lineage };
+  }
+
+  function getRecap(id: string, capture?: string) {
+    const row = (capture ? find.get(id, capture) : latest.get(id)) as RecapRow | undefined;
     return row ? readRecap(row) : null;
+  }
+
+  function withWriteTransaction<T>(write: () => T) {
+    database.exec("BEGIN IMMEDIATE");
+    try {
+      const result = write();
+      database.exec("COMMIT");
+      return result;
+    } catch (error) {
+      database.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   function persistRecap(entry: RecapEntry) {
@@ -110,7 +154,7 @@ export function createRecapStore(database: DatabaseSync) {
     },
     overview() {
       const items = (trackedItems.all() as OverviewRow[]).map((row) => ({
-        ...row, tracked: Boolean(row.tracked), recap: latestRecap(row.itemId),
+        ...row, tracked: Boolean(row.tracked), recap: getRecap(row.itemId),
       }));
       return { items };
     },
@@ -118,17 +162,41 @@ export function createRecapStore(database: DatabaseSync) {
       if (itemExists.get(entry.itemId)) return persistRecap(entry);
       if (!newItem) return { status: "unknown-item" as const };
 
-      database.exec("BEGIN IMMEDIATE");
-      try {
+      return withWriteTransaction(() => {
         seedItem.run(entry.itemId, newItem.title, newItem.kind, entry.source, new Date().toISOString());
-        const result = persistRecap(entry);
-        database.exec("COMMIT");
-        return result;
-      } catch (error) {
-        database.exec("ROLLBACK");
-        throw error;
-      }
+        return persistRecap(entry);
+      });
     },
-    latestRecap,
+    correctRecap(input: CorrectionInput) {
+      const { itemId, captureId, supersedesCaptureId, changes, source } = input;
+      return withWriteTransaction(() => {
+        const base = find.get(itemId, supersedesCaptureId) as RecapRow | undefined;
+        if (!base) return { status: "unknown-recap" as const };
+        const original = decodeRecap(base);
+        const entry = {
+          itemId, captureId, source,
+          currentState: changes.currentState ?? original.currentState,
+          unresolved: changes.unresolved ?? original.unresolved,
+          nextStep: changes.nextStep ?? original.nextStep,
+        };
+
+        const existing = getRecap(itemId, captureId);
+        if (existing) {
+          const { recordedAt, ...saved } = existing;
+          if (!isDeepStrictEqual(saved, { ...entry, supersedesCaptureId })) {
+            return { status: "conflict" as const };
+          }
+          return { status: "replayed" as const, recap: { ...saved, recordedAt } };
+        }
+
+        const current = latest.get(itemId) as RecapRow;
+        if (current.captureId !== supersedesCaptureId) return { status: "stale" as const };
+        const result = persistRecap(entry);
+        if (result.status !== "created") throw new Error("Correction capture unexpectedly already exists.");
+        insertCorrection.run(itemId, captureId, supersedesCaptureId);
+        return { status: "created" as const, recap: { ...result.recap, supersedesCaptureId } };
+      });
+    },
+    getRecap,
   };
 }
