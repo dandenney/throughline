@@ -14,14 +14,14 @@ import { withWriteTransaction } from "./database.ts";
 import { createExerciseStore } from "./exercise.ts";
 import { createExerciseEndpoints, exercisePaths } from "./exercise-endpoints.ts";
 import { readBody, rejectMethod, send, toolError, toolResult } from "./protocol.ts";
-import { createActivityStore, devinOutcomeInput, devinRoutine, newActivity, routineName } from "./activity.ts";
+import { claudeOutcomeInput, claudeRoutine, createActivityStore, devinOutcomeInput, devinRoutine, newActivity, routineName, sessionRoutines, shareableSource } from "./activity.ts";
 import { ADOPTION_ERRORS, commitmentInput, createProposalStore, proposalInput } from "./proposal.ts";
 import { CORRECTION_ERRORS, captureId, correctionInput, createRecapStore, itemId, overviewItemInput, recapInput, scopedRecapInput } from "./recap.ts";
 
 import { upcomingEvents } from "./side-by-side.ts";
 import type { SideBySideSource } from "./side-by-side.ts";
 
-type Role = "writer" | "reader" | "owner" | "proposer" | "codex-recap" | "devin-outcome";
+type Role = "writer" | "reader" | "owner" | "proposer" | "codex-recap" | "devin-outcome" | "claude-outcome";
 
 type Options = {
   dbPath: string;
@@ -31,6 +31,7 @@ type Options = {
   proposalWriter?: { token: string; itemId: string };
   codexRecapWriter?: { token: string; itemId: string };
   devinWriter?: string;
+  claudeWriter?: string;
   devinIngressPort?: number;
   routine: string;
   port: number;
@@ -68,6 +69,7 @@ export async function startThroughline(options: Options) {
     { role: "writer", token: options.writer },
     { role: "reader", token: options.reader },
     ...(options.owner === undefined ? [] : [{ role: "owner" as const, token: options.owner }]),
+    ...(options.claudeWriter === undefined ? [] : [{ role: "claude-outcome" as const, token: options.claudeWriter }]),
     ...(options.devinWriter === undefined ? [] : [{ role: "devin-outcome" as const, token: options.devinWriter }]),
     ...(options.codexRecapWriter === undefined ? [] : [{ role: "codex-recap" as const, token: options.codexRecapWriter.token }]),
     ...(options.proposalWriter === undefined ? [] : [{ role: "proposer" as const, token: options.proposalWriter.token }]),
@@ -81,7 +83,9 @@ export async function startThroughline(options: Options) {
     throw new Error("Configure a distinct token for each role.");
   }
   const routine = routineName.parse(options.routine);
-  if (routine === devinRoutine) throw new Error("Choose a routine distinct from the reserved Devin outcome stream.");
+  if (Object.values<string>(sessionRoutines).includes(routine)) {
+    throw new Error("Choose a routine distinct from the reserved session outcome streams.");
+  }
   const proposalItemId = options.proposalWriter && itemId.parse(options.proposalWriter.itemId);
   const codexItemId = options.codexRecapWriter && itemId.parse(options.codexRecapWriter.itemId);
   const credentials = tokens.map(({ role, token }) => ({ role, digest: hash(token) }));
@@ -193,6 +197,15 @@ export async function startThroughline(options: Options) {
     await handler[1]();
   }
 
+  function recordSessionOutcome(
+    routine: string, harness: "Devin" | "Claude",
+    { outcome, ...input }: Infer<typeof devinOutcomeInput> | Infer<typeof claudeOutcomeInput>,
+  ) {
+    const result = activity.record({ ...input, routine, outcome: outcome === "blocked" ? "failure" : "success" });
+    if (result.status === "conflict") return toolError(RUN_CONFLICT);
+    return toolResult({ activity: { ...result.activity, outcome, harness } });
+  }
+
   function saveProposalTool(input: Infer<typeof proposalInput>) {
     const result = proposals.save(input);
     if (result.status === "created" || result.status === "replayed") return toolResult({ proposal: result.proposal });
@@ -294,6 +307,8 @@ export async function startThroughline(options: Options) {
       const mcp = new McpServer({ name: "throughline", version: "0.1.0" }, {
         instructions: isActivityWriter
           ? "Record a completed run of the assigned routine. Use the same run ID when retrying that run."
+          : role === "claude-outcome"
+            ? "Capture a meaningful session conclusion or blocker only when the owner explicitly requests it or the task instructions call for it. Use a shareable source and include a known project ID when available. Save suggested actions as Proposals when requested."
           : role === "proposer"
             ? "Save a sourced Proposal for the assigned item. The owner decides whether to adopt it."
             : role === "codex-recap"
@@ -317,11 +332,20 @@ export async function startThroughline(options: Options) {
           description: "Record a real Devin task outcome at handoff using its session or pull request URL. Reuse the run ID for retries. Include a next action if blocked.",
           inputSchema: devinOutcomeInput,
           annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-        }, ({ outcome, ...input }) => {
-          const result = activity.record({ ...input, routine: devinRoutine, outcome: outcome === "blocked" ? "failure" : "success" });
-          if (result.status === "conflict") return toolError(RUN_CONFLICT);
-          return toolResult({ activity: { ...result.activity, outcome, harness: "Devin" } });
-        });
+        }, (input) => recordSessionOutcome(devinRoutine, "Devin", input));
+      } else if (role === "claude-outcome") {
+        mcp.registerTool("record_claude_outcome", {
+          description: "Capture a meaningful Claude session conclusion or blocker when explicitly requested or instructed by the task. Reuse the run ID for retries. Include a known Throughline project ID when available.",
+          inputSchema: claudeOutcomeInput,
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, (input) => recordSessionOutcome(claudeRoutine, "Claude", input));
+        mcp.registerTool("save_proposal", {
+          description: "Save a suggested course of action for an existing Throughline project at the owner's request. Reuse the proposal ID for retries. The owner can adopt it from the dashboard.",
+          inputSchema: proposalInput.extend({ source: shareableSource }),
+          annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+        }, (input) => recaps.isProject(input.itemId)
+          ? saveProposalTool(input)
+          : toolError("Provide an existing Throughline project ID."));
       } else if (role === "proposer" && proposalItemId) {
         mcp.registerTool("save_proposal", {
           description: "Save a sourced Proposal for the assigned item. Reuse its proposalId for retries.",

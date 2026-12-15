@@ -23,6 +23,7 @@ if ((codexRecapToken === undefined) !== (codexRecapItem === undefined)) {
 const codexRecapWriter = codexRecapToken !== undefined && codexRecapItem !== undefined
   ? { token: codexRecapToken, itemId: codexRecapItem }
   : undefined;
+const claudeWriter = process.env.THROUGHLINE_CLAUDE_TOKEN;
 const devinWriter = process.env.THROUGHLINE_DEVIN_TOKEN;
 const routine = process.env.THROUGHLINE_ROUTINE?.trim();
 const timeZone = process.env.THROUGHLINE_TIME_ZONE;
@@ -60,7 +61,7 @@ if (!Number.isInteger(port) || port < 0 || port > 65535) {
 process.umask(0o077);
 const dbPath = resolve(process.env.THROUGHLINE_DB_PATH ?? ".throughline/activity.sqlite");
 await mkdir(dirname(dbPath), { recursive: true });
-const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, codexRecapWriter, devinWriter, devinIngressPort, routine, timeZone, sideBySide, port, dashboardOrigin: process.env.THROUGHLINE_DASHBOARD_ORIGIN });
+const service = await startThroughline({ dbPath, writer, reader, owner, proposalWriter, codexRecapWriter, claudeWriter, devinWriter, devinIngressPort, routine, timeZone, sideBySide, port, dashboardOrigin: process.env.THROUGHLINE_DASHBOARD_ORIGIN });
 console.log(`Throughline listening at ${service.url.origin}`);
 
 async function stop() {

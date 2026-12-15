@@ -86,3 +86,42 @@ HTTPS Devin session or pull request URL. Include `nextAction` when blocked
 and `itemId` when a Throughline project is known. Reuse the run ID when
 retrying the same handoff. The owner dashboard shows the capture under
 Harnesses → Devin and in the linked project's Related Activity.
+
+## Capture a Claude session outcome
+
+Set `THROUGHLINE_CLAUDE_TOKEN` in `service.env` to a distinct random
+base64url token of at least 32 characters and restart Throughline. Use
+the private `/mcp` endpoint that forwards the Claude bearer token. For
+Claude Code on the mini, use `http://127.0.0.1:8787/mcp` with the
+configured port.
+
+Add the following server entry under `mcpServers` in the project's
+`.mcp.json`. Make `THROUGHLINE_CLAUDE_MCP_URL` and
+`THROUGHLINE_CLAUDE_TOKEN` available in Claude Code's environment and use
+`/mcp` to verify the connection. [Claude Code MCP configuration](https://code.claude.com/docs/en/mcp#environment-variable-expansion-in-mcpjson)
+
+```json
+{
+  "mcpServers": {
+    "throughline": {
+      "type": "http",
+      "url": "${THROUGHLINE_CLAUDE_MCP_URL}",
+      "headers": { "Authorization": "Bearer ${THROUGHLINE_CLAUDE_TOKEN}" }
+    }
+  }
+}
+```
+
+During an existing Claude session, ask Claude to record its conclusion or
+blocker in Throughline. Supply a shareable HTTPS reference such as a Claude
+share link, issue, or pull request. Include the Throughline project ID
+if known. Claude calls `record_claude_outcome` with a short summary,
+`concluded` or `blocked`, and a stable `runId` to reuse on retries.
+You can also include that request in the task instructions.
+
+If the session suggests a course of action for an existing project, ask
+Claude to call `save_proposal` with the project ID, suggestion, stable
+Proposal ID, and shareable source. Verify the outcome, source, and
+recording time under Harnesses → Claude and the linked project's Related
+Activity. You can attach unmatched Activity later. The Proposal appears
+under Decisions for you to consider and adopt.

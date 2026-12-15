@@ -6,6 +6,16 @@ import { DAY_MS } from "./calendar.ts";
 import type { Calendar, TimeWindow } from "./calendar.ts";
 
 export const devinRoutine = "devin-task-outcome";
+export const claudeRoutine = "claude-session-outcome";
+export const sessionRoutines = {
+  devin: devinRoutine,
+  claude: claudeRoutine,
+} as const;
+
+export const shareableSource = z.string().trim().max(1000).refine((source) => {
+  const url = URL.parse(source);
+  return url?.protocol === "https:" && !url.username && !url.password;
+}, "Provide a shareable HTTPS source URL.");
 
 export const routineName = z.string().trim().min(1).max(100);
 
@@ -32,6 +42,12 @@ export const devinOutcomeInput = newActivity.pick({ runId: true, itemId: true, s
   nextAction: z.string().trim().min(1).max(1000).optional(),
 }).refine(({ outcome, nextAction }) => outcome === "succeeded" || nextAction !== undefined, {
   message: "Provide a next action for a blocked task.",
+});
+
+export const claudeOutcomeInput = newActivity.pick({ runId: true, itemId: true, summary: true }).extend({
+  outcome: z.enum(["concluded", "blocked"]),
+  source: shareableSource,
+  nextAction: z.string().trim().min(1).max(1000).optional(),
 });
 
 type NewActivity = z.infer<typeof newActivity> & { nextAction?: string };
@@ -97,8 +113,9 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
     ORDER BY recordedAt DESC, rowid DESC LIMIT 20
   `);
 
+  const sessionStreams = Object.values(sessionRoutines);
   const related = database.prepare(`
-    SELECT *, ${projectMatch} FROM activity WHERE routine IN (?, ?) AND coalesce(attachedItemId, capturedItemId) = ?
+    SELECT *, ${projectMatch} FROM activity WHERE routine IN (?, ${sessionStreams.map(() => "?").join(", ")}) AND coalesce(attachedItemId, capturedItemId) = ?
     ORDER BY recordedAt DESC, rowid DESC LIMIT 20
   `);
   const attach = database.prepare(`
@@ -119,7 +136,7 @@ export function createActivityStore(database: DatabaseSync, now: () => Date, cal
       return attach.run(project, routine, runId, project, project).changes === 1;
     },
     related(routine: string, project: string) {
-      return (related.all(routine, devinRoutine, project) as ActivityRow[]).map((row) => readActivity(row));
+      return (related.all(routine, ...sessionStreams, project) as ActivityRow[]).map((row) => readActivity(row));
     },
     record({ materialChange = false, ...entry }: NewActivity) {
       const { routine, runId, outcome, summary, source } = entry;

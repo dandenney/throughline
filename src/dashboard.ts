@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isDeepStrictEqual } from "node:util";
-import { activityRunId, devinRoutine, isRoutineSuccess } from "./activity.ts";
+import { activityRunId, claudeRoutine, devinRoutine, isRoutineSuccess, sessionRoutines } from "./activity.ts";
 import type { createActivityStore } from "./activity.ts";
 import { catchUpInput } from "./catch-up.ts";
 import type { createCatchUpStore } from "./catch-up.ts";
@@ -396,14 +396,16 @@ function timeRenderer(timeZone: string) {
 }
 
 function activityRun(entry: Activity, time: ReturnType<typeof timeRenderer>, additionalFields = "", controls = "") {
-  const isDevin = entry.routine === devinRoutine;
-  const outcome = entry.outcome === "failure" ? (isDevin ? "Blocked" : "Failed") : "Succeeded";
+  const harness = entry.routine === claudeRoutine ? "Claude" : entry.routine === devinRoutine ? "Devin" : undefined;
+  const outcome = entry.outcome === "failure"
+    ? (harness ? "Blocked" : "Failed")
+    : (harness === "Claude" ? "Concluded" : "Succeeded");
   const label = entry.materialChange ? `${outcome} · Material change` : outcome;
   return `<li class="run">
     <div class="run-heading"><span class="outcome ${entry.outcome}">${label}</span>${time(entry.recordedAt)}</div>
     <p>${escape(entry.summary)}</p>
     <dl>
-      ${isDevin ? "<dt>Harness</dt><dd>Devin</dd>" : ""}
+      ${harness ? `<dt>Harness</dt><dd>${harness}</dd>` : ""}
       <dt>Source</dt><dd>${sourceReference(entry.source)}</dd>
       ${entry.nextAction ? `<dt>Next action</dt><dd>${escape(entry.nextAction)}</dd>` : ""}
       ${additionalFields}
@@ -514,6 +516,7 @@ function dashboardPage(
   const codexUpdates = recaps.codexUpdates();
   const activity = store.list(routine).activity;
   const devinUpdates = store.list(devinRoutine).activity;
+  const claudeUpdates = store.list(claudeRoutine).activity;
   const successes = activity.filter(isRoutineSuccess);
   const projectsById = new Map(projects.map((project) => [project.itemId, project]));
   const options = projects.map((project) =>
@@ -524,9 +527,10 @@ function dashboardPage(
     const projectFields = association ? `<dt>Project</dt><dd>${project?.tracked
       ? `<a href="#project-${escape(project.itemId)}">${escape(project.title)}</a>`
       : escape(project?.title ?? entry.itemId ?? "Unmatched")}</dd>` : "";
+    const harness = Object.entries(sessionRoutines).find(([, stream]) => stream === entry.routine)?.[0];
     const controls = association && !entry.itemId && options ? `<form class="activity-attach" action="${projectPath}" method="post">
       <input type="hidden" name="runId" value="${escape(entry.runId)}">
-      ${entry.routine === devinRoutine ? '<input type="hidden" name="harness" value="devin">' : ""}
+      ${harness ? `<input type="hidden" name="harness" value="${harness}">` : ""}
       <label>Attach to project <select name="itemId" required>
         <option value="">Choose a project</option>${options}
       </select></label>
@@ -581,7 +585,7 @@ function dashboardPage(
           <li class="run"><details><summary>${escape(projectsById.get(recap.itemId)?.title ?? recap.itemId)} · ${time(recap.recordedAt)}</summary>
             ${recapContent(recap, time)}
           </details></li>`).join("")}</ul>` : "No updates yet"}</dd></div>
-        <div><dt>Claude</dt><dd>No updates yet</dd></div>
+        <div><dt>Claude</dt><dd>${claudeUpdates.length ? `<ul class="feed">${claudeUpdates.map((entry) => run(entry)).join("")}</ul>` : "No updates yet"}</dd></div>
       </dl>
     </section>
   </div>
@@ -668,7 +672,8 @@ export function createDashboard({
       if (form.get("action") === "attach") {
         const run = activityRunId.safeParse(form.get("runId"));
         const project = itemId.safeParse(form.get("itemId"));
-        const stream = form.get("harness") === "devin" ? devinRoutine : routine;
+        const harness = form.get("harness");
+        const stream = harness === "devin" || harness === "claude" ? sessionRoutines[harness] : routine;
         if (!run.success || !project.success || !activity.attach(stream, run.data, project.data)) {
           return projectError(response, 409, "Could not attach this Activity. It may already have a project.");
         }

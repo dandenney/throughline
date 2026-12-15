@@ -537,3 +537,69 @@ test("a scoped Devin identity records linked and unmatched task outcomes in the 
   const withAttachment = await (await browser("/dashboard", { headers: { cookie } })).text();
   assert.match(withAttachment, /Related Activity[\s\S]*?Shipped the draft\.[\s\S]*?<\/details>/);
 });
+
+test("Claude can capture a sourced session outcome and leave a Proposal for the owner", async (t) => {
+  const claudeWriter = "test-claude-writer-credential-000000";
+  const recordedAt = "2026-12-15T18:00:00.000Z";
+  const service = await startThroughline({
+    dbPath: ":memory:", port: 0, writer, reader, owner, claudeWriter, routine: "hermes-daily-backup",
+    now: () => new Date(recordedAt),
+  });
+  const client = new Client({ name: "claude-test", version: "1.0.0" });
+  t.after(async () => {
+    await client.close();
+    await service.close();
+  });
+  const browser = (path: string, init: RequestInit) => fetch(new URL(path, service.url), { ...init, redirect: "manual" });
+  assert.equal((await browser("/api/overview", {
+    method: "PUT", headers: { authorization: `Bearer ${owner}` },
+    body: JSON.stringify({ itemId: "site", title: "Site", kind: "project", tracked: true, source: "Owner" }),
+  })).status, 200);
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", service.url), {
+    requestInit: { headers: { authorization: `Bearer ${claudeWriter}` } },
+  }));
+  assert.deepEqual((await client.listTools()).tools.map(({ name }) => name).sort(), ["record_claude_outcome", "save_proposal"]);
+  assert.equal((await client.callTool({ name: "adopt_proposal" })).isError, true);
+  assert.equal((await browser("/api/overview", {
+    headers: { authorization: `Bearer ${claudeWriter}` },
+  })).status, 403);
+
+  const source = "https://claude.ai/share/example";
+  const capture = { runId: "session-1", outcome: "blocked", itemId: "site", summary: "Waiting on the design review.", source };
+  const record = (args: Record<string, unknown>) => client.callTool({ name: "record_claude_outcome", arguments: args });
+  assert.equal((await record({ ...capture, source: "file:///private/transcript" })).isError, true);
+  const saved = await record(capture);
+  assert.equal(saved.isError, undefined);
+  assert.deepEqual((await record(capture)).structuredContent, saved.structuredContent);
+  assert.equal((await record({ ...capture, summary: "Changed capture" })).isError, true);
+  assert.equal((await record({
+    runId: "session-2", outcome: "concluded", summary: "Reviewed the release notes.", source,
+  })).isError, undefined);
+
+  const propose = (itemId: string) => client.callTool({
+    name: "save_proposal", arguments: { itemId, proposalId: "review", text: "Schedule a design review.", source },
+  });
+  assert.equal((await propose("missing")).isError, true);
+  const proposal = await propose("site");
+  assert.equal(proposal.isError, undefined);
+  assert.deepEqual((await propose("site")).structuredContent, proposal.structuredContent);
+
+  const signIn = await browser("/dashboard/sign-in", {
+    method: "POST", headers: { origin: service.url.origin }, body: new URLSearchParams({ token: owner }),
+  });
+  const cookie = signIn.headers.get("set-cookie")?.split(";")[0] ?? "";
+  const html = await (await browser("/dashboard", { headers: { cookie } })).text();
+  assert.match(html, /Related Activity[\s\S]*?Waiting on the design review\./);
+  assert.match(html, /<dt>Claude<\/dt>[\s\S]*?Concluded[\s\S]*?<dt>Harness<\/dt><dd>Claude<\/dd>/);
+  assert.match(html, /Reviewed the release notes\.[\s\S]*?<dt>Project<\/dt><dd>Unmatched<\/dd>/);
+  assert.match(html, /Blocked[\s\S]*?<time datetime="2026-12-15T18:00:00\.000Z">[\s\S]*?href="https:\/\/claude\.ai\/share\/example"/);
+  assert.match(html, /Schedule a design review\.[\s\S]*?Adopt as Commitment/);
+
+  const attachment = await browser("/dashboard/projects", {
+    method: "POST", headers: { origin: service.url.origin, cookie },
+    body: new URLSearchParams({ action: "attach", harness: "claude", runId: "session-2", itemId: "site" }),
+  });
+  assert.equal(attachment.status, 303);
+  const updated = await (await browser("/dashboard", { headers: { cookie } })).text();
+  assert.match(updated, /Related Activity[\s\S]*?Reviewed the release notes\.[\s\S]*?<\/details>/);
+});
